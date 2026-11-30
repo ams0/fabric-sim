@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ReactFlowProvider } from '@xyflow/react'
-import yaml from 'js-yaml'
+import { dump as yamlDump, load as yamlLoad } from 'js-yaml'
 import { api } from './api'
 import type { Catalog, DeviceSpec, SimStatus, Selection, TopologySpec } from './types'
 import { TopologyCanvas } from './components/TopologyCanvas'
@@ -198,7 +198,7 @@ export default function App() {
 
   const exportYaml = () => {
     if (!draft) return
-    const blob = new Blob([yaml.dump(draft, { noRefs: true, lineWidth: 120 })], { type: 'text/yaml' })
+    const blob = new Blob([yamlDump(draft, { noRefs: true, lineWidth: 120 })], { type: 'text/yaml' })
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)
     a.download = `${draft.name || 'topology'}.yaml`
@@ -208,7 +208,7 @@ export default function App() {
 
   const importYaml = async (file: File) => {
     try {
-      const data = yaml.load(await file.text()) as TopologySpec
+      const data = yamlLoad(await file.text()) as TopologySpec
       if (!data || !Array.isArray(data.devices)) throw new Error('file has no "devices" list')
       data.links = data.links ?? []
       data.name = data.name ?? file.name.replace(/\.ya?ml$/, '')
