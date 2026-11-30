@@ -5,6 +5,28 @@ release automatically (`.github/workflows/release.yml`): CI runs, the container 
 as `ghcr.io/ams0/fabric-sim:X.Y.Z` and `:X.Y`, and the tag and GitHub Release are created with
 the entry below as the notes. Bump `version` in `pyproject.toml` to match first.
 
+## v0.3.0 - 2026-12-01
+
+- **SSH into every device**: each device has an `ssh_port` on the simulator host (same IP,
+  different port), serving a CLI that acts on the same state as the APIs.
+  - **SONiC**: `show ...` and `config vlan/interface/vrf/portchannel ...`, validated like
+    RESTCONF.
+  - **Junos**: `configure [exclusive]`, `set`/`delete`, `edit`, `show | compare`,
+    `commit [check]`, `rollback`, plus operational `show` commands.
+  - **GPU nodes and hosts**: `nvidia-smi`/`rocm-smi`, `ip addr/route/link` (including VLANs
+    and bonds), `mlnx_qos`, `ping`/`traceroute` through the fabric engine, `lldpctl`.
+  - Supports interactive and one-shot sessions. Powered-off nodes refuse connections.
+- **Refreshed UI**:
+  - sidebar navigation and a floating canvas toolbar with tooltips
+  - card-style nodes with a link-health bar
+  - inspector tabs (Settings / Live / Cables)
+  - a searchable Devices page with copy-ready `ssh` commands
+  - reachability stats and a responsive layout
+- **Faster multi-arch images**: the UI bundle is built natively on the build host instead of
+  under arm64 emulation. Images remain `linux/amd64` + `linux/arm64`, so Apple Silicon Macs pull
+  the native image.
+- The container exposes ports 2200-2399 for the device CLIs.
+
 ## v0.2.0 - 2026-11-30
 
 - **NETCONF over SSH for SRX**, compatible with Juniper PyEZ and ncclient: standard operations,
