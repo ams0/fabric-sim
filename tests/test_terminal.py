@@ -16,16 +16,25 @@ from fabricsim.simulator import Simulator
 from fabricsim.terminal import LineEditor
 
 
-def read_until(ws, needle, limit=200):
-    buf = ""
+_pending: dict[int, str] = {}
+
+
+def read_until(ws, needle, limit=400):
+    """Read frames until ``needle`` appears. Output after the needle is kept for the next call,
+    so a prompt that arrives in the same frame as earlier output is not lost."""
+    buf = _pending.pop(id(ws), "")
     for _ in range(limit):
+        if needle in buf:
+            break
         m = ws.receive()
         if m.get("type") == "websocket.close":
             break
         buf += m.get("text") or (m.get("bytes") or b"").decode(errors="replace")
-        if needle in buf:
-            return buf
-    raise AssertionError(f"{needle!r} not received; got {buf[-500:]!r}")
+    if needle not in buf:
+        raise AssertionError(f"{needle!r} not received; got {buf[-500:]!r}")
+    cut = buf.index(needle) + len(needle)
+    _pending[id(ws)] = buf[cut:]
+    return buf[:cut]
 
 
 def send(ws, data):

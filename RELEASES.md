@@ -17,6 +17,10 @@ the entry below as the notes. Bump `version` in `pyproject.toml` to match first.
   - The terminal code loads only when first used.
 - **Fix**: resizing an interactive SSH window no longer prints an extra prompt.
 - New runtime dependency: `websockets`.
+- **CI hardening**:
+  - fixed a race in the terminal test that could hang the suite;
+  - added per-test timeouts (`pytest-timeout`);
+  - every workflow job now has a `timeout-minutes` limit.
 
 ## v0.3.0 - 2026-12-01
 

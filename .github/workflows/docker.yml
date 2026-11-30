@@ -25,6 +25,7 @@ env:
 jobs:
   image:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
