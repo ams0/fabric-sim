@@ -191,3 +191,78 @@ def value(tree: Tree, *path: str) -> str | None:
 
 def values(tree: Tree, *path: str) -> list[str]:
     return list(node(tree, *path))
+
+
+# ---- curly-brace ("text") format -------------------------------------------
+
+def _curly_tokens(text: str) -> list[str]:
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c.isspace():
+            i += 1
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+        elif c == "#" and (i == 0 or text[i - 1] in "\n\r\t ;{}"):
+            j = text.find("\n", i)
+            i = n if j < 0 else j + 1
+        elif c in "{};[]":
+            out.append(c)
+            i += 1
+        elif c == '"':
+            j = i + 1
+            buf = []
+            while j < n and text[j] != '"':
+                if text[j] == "\\" and j + 1 < n:
+                    j += 1
+                buf.append(text[j])
+                j += 1
+            out.append("".join(buf))
+            i = j + 1
+        else:
+            j = i
+            while j < n and not text[j].isspace() and text[j] not in '{};[]"':
+                j += 1
+            out.append(text[i:j])
+            i = j
+    return out
+
+
+def text_to_paths(text: str) -> list[list[str]]:
+    """Parse Junos curly-brace configuration into set-style paths."""
+    return parse_text(text)[0]
+
+
+def parse_text(text: str) -> tuple[list[list[str]], list[list[str]]]:
+    """Parse curly-brace config -> (set paths, subtrees tagged ``replace:``)."""
+    paths: list[list[str]] = []
+    replaces: list[list[str]] = []
+    stack: list[list[str]] = [[]]
+    words: list[str] = []
+    for tok in _curly_tokens(text):
+        if tok == "{":
+            prefix = stack[-1] + [w for w in words if not w.endswith(":")]
+            if "replace:" in words:
+                replaces.append(prefix)
+            stack.append(prefix)
+            words = []
+        elif tok == "}":
+            if len(stack) == 1:
+                raise JunosSyntaxError("unbalanced '}'")
+            if words:
+                raise JunosSyntaxError(f"missing ';' after {' '.join(words)}")
+            stack.pop()
+        elif tok == ";":
+            stmt = [w for w in words if not w.endswith(":")]  # drop inactive:/replace:/protect: tags
+            if stmt:
+                if "replace:" in words:
+                    replaces.append(stack[-1] + stmt[:1])
+                paths.extend(expand_brackets(stack[-1] + stmt))
+            words = []
+        else:
+            words.append(tok)
+    if len(stack) != 1 or words:
+        raise JunosSyntaxError("unexpected end of configuration (missing '}' or ';')")
+    return paths, replaces

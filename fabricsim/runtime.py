@@ -41,7 +41,8 @@ class Runtime:
         self.serve_device_ports = False
         self.port_map: dict[int, str] = {}
         self.port_errors: dict[str, str] = {}
-        self._servers: dict[int, tuple[uvicorn.Server, asyncio.Task]] = {}
+        self._listeners: dict[tuple[str, int], tuple[str, Any, Any]] = {}
+        self._sync_lock = asyncio.Lock()
         self.generation = 0
 
     # ---- topology replacement ------------------------------------------
@@ -49,15 +50,18 @@ class Runtime:
         new = Simulator(spec)
         seen: dict[int, str] = {}
         for d in new.devices.values():
-            if d.port is None:
-                continue
-            if not 1 <= int(d.port) <= 65535:
-                raise TopologyError(f"{d.name}: port {d.port} out of range")
-            if d.port == self.control_port:
-                raise TopologyError(f"{d.name}: port {d.port} is used by the control API")
-            if d.port in seen:
-                raise TopologyError(f"{d.name}: port {d.port} already used by {seen[d.port]}")
-            seen[d.port] = d.name
+            for label, port in (("port", d.port), ("netconf_port", getattr(d, "netconf_port", None)),
+                                ("gnmi_port", getattr(d, "gnmi_port", None))):
+                if port is None:
+                    continue
+                port = int(port)
+                if not 1 <= port <= 65535:
+                    raise TopologyError(f"{d.name}: {label} {port} out of range")
+                if port == self.control_port:
+                    raise TopologyError(f"{d.name}: {label} {port} is used by the control API")
+                if port in seen:
+                    raise TopologyError(f"{d.name}: {label} {port} already used by {seen[port]}")
+                seen[port] = f"{d.name} ({label})"
         return new
 
     def apply(self, spec: dict[str, Any], preserve_state: bool = True) -> Simulator:
@@ -106,28 +110,62 @@ class Runtime:
 
         return app
 
+    def _desired(self) -> dict[tuple[str, int], str]:
+        want: dict[tuple[str, int], str] = {}
+        for n, d in self.sim.devices.items():
+            if d.port:
+                want[("http", int(d.port))] = n
+            if getattr(d, "netconf_port", None) and d.type == "srx":
+                want[("netconf", int(d.netconf_port))] = n
+            if getattr(d, "gnmi_port", None) and d.type == "sonic":
+                want[("gnmi", int(d.gnmi_port))] = n
+        return want
+
     async def sync_servers(self) -> None:
-        desired = {d.port: n for n, d in self.sim.devices.items() if d.port}
-        self.port_map = desired
-        self.port_errors = {}
-        for port in [p for p in self._servers if p not in desired]:
-            server, task = self._servers.pop(port)
-            server.should_exit = True
-            with contextlib.suppress(Exception):
+        """Start/stop listeners (HTTP, NETCONF/SSH, gNMI/gRPC) to match the topology."""
+        async with self._sync_lock:
+            desired = self._desired()
+            self.port_map = {p: n for (k, p), n in desired.items() if k == "http"}
+            self.port_errors = {}
+            for key in [k for k, (name, *_rest) in self._listeners.items() if desired.get(k) != name]:
+                await self._stop_listener(key)
+            for key, name in desired.items():
+                if key in self._listeners:
+                    continue
+                kind, port = key
+                try:
+                    if kind == "http":
+                        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                            s.bind((self.host, port))
+                        server = _NoSignalServer(uvicorn.Config(self._port_app(port), host=self.host, port=port,
+                                                                log_level=self.log_level, lifespan="off"))
+                        task = asyncio.get_running_loop().create_task(self._run(server, name))
+                        self._listeners[key] = (name, server, task)
+                    elif kind == "netconf":
+                        from .netconf import start_netconf
+                        self._listeners[key] = (name, await start_netconf(self, name, self.host, port), None)
+                    elif kind == "gnmi":
+                        from .gnmi_server import start_gnmi
+                        self._listeners[key] = (name, await start_gnmi(self, name, self.host, port), None)
+                except (OSError, RuntimeError) as e:
+                    msg = getattr(e, "strerror", None) or str(e)
+                    prev = self.port_errors.get(name)
+                    err = f"cannot listen on {kind} {self.host}:{port}: {msg}"
+                    self.port_errors[name] = f"{prev}; {err}" if prev else err
+
+    async def _stop_listener(self, key: tuple[str, int]) -> None:
+        name, server, task = self._listeners.pop(key)
+        kind = key[0]
+        with contextlib.suppress(Exception):
+            if kind == "http":
+                server.should_exit = True
                 await asyncio.wait_for(task, 5)
-        for port, name in desired.items():
-            if port in self._servers:
-                continue
-            try:
-                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                    s.bind((self.host, port))
-            except OSError as e:
-                self.port_errors[name] = f"cannot listen on {self.host}:{port}: {e.strerror}"
-                continue
-            server = _NoSignalServer(uvicorn.Config(self._port_app(port), host=self.host, port=port,
-                                                    log_level=self.log_level, lifespan="off"))
-            self._servers[port] = (server, asyncio.get_running_loop().create_task(self._run(server, name)))
+            elif kind == "netconf":
+                server.close()
+                await server.wait_closed()
+            elif kind == "gnmi":
+                await server.stop(0.5)
 
     async def _run(self, server: uvicorn.Server, name: str) -> None:
         try:
@@ -136,13 +174,17 @@ class Runtime:
             self.port_errors[name] = f"listener stopped: {e!r}"
 
     async def stop_servers(self) -> None:
-        for server, _ in self._servers.values():
-            server.should_exit = True
-        await asyncio.gather(*(t for _, t in self._servers.values()), return_exceptions=True)
-        self._servers.clear()
+        for key in list(self._listeners):
+            await self._stop_listener(key)
 
     def listening(self) -> dict[str, int]:
-        return {self.port_map[p]: p for p in self._servers if p in self.port_map}
+        return {name: port for (kind, port), (name, *_r) in self._listeners.items() if kind == "http"}
+
+    def listening_all(self) -> dict[str, dict[str, int]]:
+        out: dict[str, dict[str, int]] = {}
+        for (kind, port), (name, *_r) in self._listeners.items():
+            out.setdefault(name, {})[kind] = port
+        return out
 
 
 class DeviceRouter:

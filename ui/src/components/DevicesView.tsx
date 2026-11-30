@@ -48,7 +48,11 @@ export function DevicesView({ status, onOpen }: { status: SimStatus | null; onOp
                 <td>{platform}</td>
                 <td>{state}</td>
                 <td>{up}/{cabled.length}</td>
-                <td>{d.listening_port ? <code>http://{host}:{d.listening_port}</code> : <span className="muted">{d.listen_error ?? 'mounted only'}</span>}</td>
+                <td>
+                  {d.listening_port ? <code>http://{host}:{d.listening_port}</code> : <span className="muted">{d.listen_error ?? 'mounted only'}</span>}
+                  {d.listening?.netconf && <div><code>netconf ssh :{d.listening.netconf}</code></div>}
+                  {d.listening?.gnmi && <div><code>gnmi grpc :{d.listening.gnmi}</code></div>}
+                </td>
                 <td>{d.credentials ? <code>{d.credentials.username}:{d.credentials.password}</code> : <span className="muted">none</span>}</td>
                 <td><a href={`/devices/${d.name}/docs`} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>docs</a></td>
               </tr>

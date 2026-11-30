@@ -87,11 +87,25 @@ jobs:
           curl -sf -u admin:YourPaSsWoRd http://127.0.0.1:9002/restconf/data/openconfig-lldp:lldp > /dev/null
           curl -sf -u root:Juniper123 http://127.0.0.1:9100/rpc/get-software-information > /dev/null
           curl -sf -u root:0penBmc http://127.0.0.1:9201/redfish/v1/Systems/1 > /dev/null
+      - name: NETCONF (PyEZ) and gNMI (pygnmi) against the running server
+        run: |
+          python - <<'PY'
+          from jnpr.junos import Device
+          from pygnmi.client import gNMIclient
+          with Device(host="127.0.0.1", port=8300, user="root", passwd="Juniper123") as dev:
+              assert dev.facts["hostname"] == "fw1", dev.facts
+          with gNMIclient(target=("127.0.0.1", 50052), username="admin", password="YourPaSsWoRd", insecure=True) as gc:
+              r = gc.get(path=["/openconfig-interfaces:interfaces/interface[name=Ethernet0]/state/oper-status"], encoding="json_ietf")
+              assert r["notification"][0]["update"][0]["val"] == "UP", r
+          print("netconf + gnmi OK")
+          PY
       - name: Generate and hot-apply a large pod
         run: |
           fabric-sim generate --leaves 4 --gpus-per-leaf 8 --gpu-model B300 --nic-profile hgx-8rail-800g \
-            --backend-fabric --leaf-hwsku Mellanox-SN5600-O64 > pod.yaml
+            --backend-fabric --roce-qos --dual-homed --leaf-hwsku Mellanox-SN5600-O64 > pod.yaml
           python -c 'import json, yaml; print(json.dumps(yaml.safe_load(open("pod.yaml"))))' \
             | curl -sf -X PUT -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:8080/sim/topology/spec
+          sleep 2
+          python examples/backend_rail_roce.py
       - if: failure()
         run: cat sim.log

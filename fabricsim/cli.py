@@ -28,10 +28,14 @@ async def _serve(sim: Simulator, host: str, port: int, device_ports: bool, log_l
     control = uvicorn.Server(uvicorn.Config(build_control_app(rt), host=host, port=port, log_level=log_level))
     print(f"fabric-sim '{sim.name}': UI http://{host}:{port}/ui/   API docs http://{host}:{port}/docs",
           file=sys.stderr)
-    listening = rt.listening()
+    listening = rt.listening_all()
     for name, d in sim.devices.items():
-        own = f"http://{host}:{listening[name]}" if name in listening else rt.port_errors.get(name, "-")
-        print(f"  {name:12} {d.type:9} own port: {own:28} mounted: /devices/{name}", file=sys.stderr)
+        ls = listening.get(name, {})
+        parts = [f"http :{ls['http']}" if "http" in ls else "", f"netconf/ssh :{ls['netconf']}" if "netconf" in ls else "",
+                 f"gnmi :{ls['gnmi']}" if "gnmi" in ls else ""]
+        own = "  ".join(p for p in parts if p) or "-"
+        err = f"  ! {rt.port_errors[name]}" if name in rt.port_errors else ""
+        print(f"  {name:12} {d.type:9} {own:44} mounted: /devices/{name}{err}", file=sys.stderr)
     try:
         await control.serve()
     finally:
@@ -63,6 +67,8 @@ def main(argv: list[str] | None = None) -> None:
     g.add_argument("--gpus-per-node", type=int, default=None, help="default: catalog value for the GPU model")
     g.add_argument("--nic-profile", default="frontend-only")
     g.add_argument("--backend-fabric", action="store_true", help="add rail-optimised backend switches")
+    g.add_argument("--roce-qos", action="store_true", help="pre-load lossless RoCE QoS on rail switches + NICs")
+    g.add_argument("--dual-homed", action="store_true", help="MCLAG leaf pairs with bonded dual-homed nodes")
     args = p.parse_args(argv)
 
     if args.cmd == "generate":
@@ -70,7 +76,7 @@ def main(argv: list[str] | None = None) -> None:
                         firewalls=args.firewalls, border_leaves=args.border_leaves, leaf_hwsku=args.leaf_hwsku,
                         spine_hwsku=args.spine_hwsku, sonic_version=args.sonic_version, gpu_model=args.gpu_model,
                         gpus_per_node=args.gpus_per_node, nic_profile_name=args.nic_profile,
-                        backend_fabric=args.backend_fabric)
+                        backend_fabric=args.backend_fabric, roce_qos=args.roce_qos, dual_homed=args.dual_homed)
         Simulator(spec)  # validate
         yaml.safe_dump(spec, sys.stdout, sort_keys=False, default_flow_style=None)
         return

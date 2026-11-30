@@ -43,6 +43,11 @@ class ConfigError(ValueError):
     pass
 
 
+BOND_MODES = {"802.3ad", "active-backup", "balance-xor"}
+# Host NIC QoS (what `mlnx_qos` / `nvidia-smi`-style tooling would set).
+DEFAULT_NIC_QOS = {"trust": "pcp", "pfc": [], "ecn": False, "roce_dscp": 26}
+
+
 def _speed_mbps(n: dict[str, Any], model: str | None) -> int:
     if n.get("speed_gbps") is not None:
         return int(float(n["speed_gbps"]) * 1000)
@@ -88,19 +93,96 @@ class EndpointDevice(Device):
                 "address": n.get("address"),
                 "gateway": n.get("gateway"),
                 "vlan": n.get("vlan"),
+                "qos": dict(DEFAULT_NIC_QOS, **(n.get("qos") or {})),
             }
+        self.bonds: dict[str, dict[str, Any]] = {}
+        for b in self.spec.get("bonds") or []:
+            self.set_bond(b["name"], b, http=False)
 
     def export_state(self) -> dict[str, Any]:
-        return {"nics": copy.deepcopy(self.nics)}
+        return {"nics": copy.deepcopy(self.nics), "bonds": copy.deepcopy(self.bonds)}
 
     def import_state(self, state: dict[str, Any]) -> None:
         # Hardware (names, speed, model, role) comes from the topology; only the
-        # host-side IP configuration is carried over, for NICs that still exist.
+        # host-side configuration is carried over, for NICs that still exist.
         for name, saved in (state.get("nics") or {}).items():
             if name in self.nics:
-                for k in ("address", "gateway", "vlan"):
+                for k in ("address", "gateway", "vlan", "qos", "mtu"):
                     if k in saved:
-                        self.nics[name][k] = saved[k]
+                        self.nics[name][k] = copy.deepcopy(saved[k])
+        for name, b in (state.get("bonds") or {}).items():
+            if all(m in self.nics for m in b.get("members", [])):
+                self.bonds[name] = copy.deepcopy(b)
+
+    # ---- bonds (LAG on the host side) -------------------------------------
+    def bond_of(self, nic: str) -> str | None:
+        for name, b in self.bonds.items():
+            if nic in b["members"]:
+                return name
+        return None
+
+    def set_bond(self, name: str, cfg: dict[str, Any], http: bool = True) -> dict[str, Any]:
+        def fail(msg: str):
+            if http:
+                raise HTTPException(400, msg)
+            raise ConfigError(f"{self.name}: bond {name}: {msg}")
+
+        if not name or name in self.nics:
+            fail("bond name must be non-empty and differ from NIC names")
+        members = list(cfg.get("members") or [])
+        mode = cfg.get("mode", "802.3ad")
+        if mode not in BOND_MODES:
+            fail(f"mode must be one of {sorted(BOND_MODES)}")
+        if not members:
+            fail("at least one member NIC is required")
+        for m in members:
+            if m not in self.nics:
+                fail(f"no such NIC {m}")
+            other = self.bond_of(m)
+            if other and other != name:
+                fail(f"NIC {m} already belongs to {other}")
+        addr, gw, vlan = cfg.get("address"), cfg.get("gateway"), cfg.get("vlan")
+        try:
+            if addr:
+                ipaddress.ip_interface(addr)
+            if gw:
+                ipaddress.ip_address(gw)
+            if vlan not in (None, "") and not 1 <= int(vlan) <= 4094:
+                raise ValueError("vlan must be 1-4094")
+        except ValueError as e:
+            fail(str(e))
+        self.bonds[name] = {"name": name, "mode": mode, "members": members, "address": addr, "gateway": gw,
+                            "vlan": vlan, "lacp_rate": cfg.get("lacp_rate", "fast")}
+        return self.bonds[name]
+
+    def bond_status(self, name: str) -> dict[str, Any]:
+        b = dict(self.bonds[name])
+        lag = self.sim.lag()
+        b["member_state"] = {m: lag.port_state.get((self.name, m), {"state": "down"})["state"] for m in b["members"]}
+        b["oper_up"] = any(st in ("bundled", "active") for st in b["member_state"].values())
+        return b
+
+    def set_nic_qos(self, nic: str, cfg: dict[str, Any]) -> dict[str, Any]:
+        if nic not in self.nics:
+            raise HTTPException(404, f"no such NIC {nic}")
+        q = dict(self.nics[nic]["qos"])
+        if "trust" in cfg:
+            if cfg["trust"] not in ("pcp", "dscp"):
+                raise HTTPException(400, "trust must be pcp or dscp")
+            q["trust"] = cfg["trust"]
+        if "pfc" in cfg:
+            pfc = sorted({int(x) for x in cfg["pfc"]})
+            if any(not 0 <= x <= 7 for x in pfc):
+                raise HTTPException(400, "pfc priorities must be 0-7")
+            q["pfc"] = pfc
+        if "ecn" in cfg:
+            q["ecn"] = bool(cfg["ecn"])
+        if "roce_dscp" in cfg:
+            if not 0 <= int(cfg["roce_dscp"]) <= 63:
+                raise HTTPException(400, "roce_dscp must be 0-63")
+            q["roce_dscp"] = int(cfg["roce_dscp"])
+        self.nics[nic]["qos"] = q
+        return q
 
     def interfaces(self) -> list[str]:
         return list(self.nics)
@@ -118,11 +200,13 @@ class EndpointDevice(Device):
         if not self.is_operational():
             return []
         out = []
-        for n in self.nics.values():
-            if not n.get("address"):
+        bonded = {m for b in self.bonds.values() for m in b["members"]}
+        for n in list(self.nics.values()) + list(self.bonds.values()):
+            if not n.get("address") or n["name"] in bonded:
                 continue
             out.append({
                 "nic": n["name"],
+                "members": n.get("members"),
                 "ip": ipaddress.ip_interface(n["address"]),
                 "gateway": ipaddress.ip_address(n["gateway"]) if n.get("gateway") else None,
                 "vlan": int(n["vlan"]) if n.get("vlan") not in (None, "") else None,
@@ -145,6 +229,10 @@ class EndpointDevice(Device):
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
         self.nics[nic].update({"address": addr, "gateway": gw, "vlan": vlan})
+        if cfg.get("mtu"):
+            if not 576 <= int(cfg["mtu"]) <= 9216:
+                raise HTTPException(400, "mtu must be 576-9216")
+            self.nics[nic]["mtu"] = int(cfg["mtu"])
         return self.nics[nic]
 
     # ---- agent API -----------------------------------------------------
@@ -181,6 +269,43 @@ class EndpointDevice(Device):
         async def del_nic(nic: str):
             require_up()
             dev.set_nic(nic, {})
+            return Response(status_code=204)
+
+        @app.get("/agent/v1/nics/{nic}/qos")
+        async def get_qos(nic: str):
+            require_up()
+            if nic not in dev.nics:
+                raise HTTPException(404, f"no such NIC {nic}")
+            return dev.nics[nic]["qos"]
+
+        @app.put("/agent/v1/nics/{nic}/qos")
+        async def put_qos(nic: str, request: Request):
+            require_up()
+            return dev.set_nic_qos(nic, await request.json())
+
+        @app.get("/agent/v1/bonds")
+        async def bonds():
+            require_up()
+            return [dev.bond_status(b) for b in dev.bonds]
+
+        @app.get("/agent/v1/bonds/{name}")
+        async def get_bond(name: str):
+            require_up()
+            if name not in dev.bonds:
+                raise HTTPException(404, f"no such bond {name}")
+            return dev.bond_status(name)
+
+        @app.put("/agent/v1/bonds/{name}")
+        async def put_bond(name: str, request: Request):
+            require_up()
+            dev.set_bond(name, await request.json())
+            return dev.bond_status(name)
+
+        @app.delete("/agent/v1/bonds/{name}")
+        async def del_bond(name: str):
+            require_up()
+            if dev.bonds.pop(name, None) is None:
+                raise HTTPException(404, f"no such bond {name}")
             return Response(status_code=204)
 
         @app.get("/agent/v1/lldp")
@@ -324,7 +449,8 @@ class GpuNode(EndpointDevice):
     def _install(self, image: str) -> None:
         # Reprovisioning wipes the host network config, like a real reinstall.
         for n in self.nics.values():
-            n.update(address=None, gateway=None, vlan=None)
+            n.update(address=None, gateway=None, vlan=None, qos=dict(DEFAULT_NIC_QOS))
+        self.bonds = {}
         self.os = {"image": image, "state": "installing" if self.provision_seconds else "installed",
                    "ready_at": time.time() + self.provision_seconds}
 

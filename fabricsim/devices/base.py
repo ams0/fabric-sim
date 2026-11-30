@@ -31,6 +31,8 @@ class Device:
         self.spec = copy.deepcopy(spec)
         self.name: str = spec["name"]
         self.port: int | None = spec.get("port")
+        self.netconf_port: int | None = spec.get("netconf_port")
+        self.gnmi_port: int | None = spec.get("gnmi_port")
         auth = spec.get("auth", {}) or {}
         self.auth_enabled: bool = auth.get("enabled", True)
         self.username: str = auth.get("username", self.default_username)
@@ -97,6 +99,8 @@ class Device:
             "name": self.name,
             "type": self.type,
             "port": self.port,
+            "netconf_port": self.netconf_port,
+            "gnmi_port": self.gnmi_port,
             "mgmt_ip": self.mgmt_ip,
             "serial": self.serial,
             "interfaces": self.interfaces(),

@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 from .devices.gpu import EndpointDevice
 from .devices.sonic import SonicSwitch, VLAN_RE
 from .devices.srx import SrxFirewall
+from .qos import ROCE_DSCP, ROCE_UDP_PORT, Checks, check_host_nic, check_switch_hop
 
 if TYPE_CHECKING:
     from .simulator import Simulator
@@ -107,17 +108,24 @@ class FabricModel:
 
     def _build(self) -> None:
         sim = self.sim
+        self.lag = sim.lag()
         for sw in self._switches():
             db = sw.config_db
-            routed = {k.split("|")[0] for k in db.get("INTERFACE", {})}
+            routed = {k.split("|")[0] for k in db.get("INTERFACE", {})} | \
+                {k.split("|")[0] for k in db.get("PORTCHANNEL_INTERFACE", {})}
             for p in sw.port_names:
                 m: dict[Any, Any] = {}
-                if sw.port_admin_up(p):
-                    if p in routed:
-                        m[None] = ("routed", sw.name, p)
+                # A LAG member port behaves like its PortChannel, and only while bundled.
+                src = p
+                fwd = self.lag.forwarding(sw.name, p)
+                if fwd is not None:
+                    src = self.lag.group_of(sw.name, p) if fwd else None
+                if sw.port_admin_up(p) and src is not None:
+                    if src in routed:
+                        m[None] = ("routed", sw.name, src)
                     for key, f in db.get("VLAN_MEMBER", {}).items():
                         vlan, _, ifname = key.partition("|")
-                        if ifname != p:
+                        if ifname != src:
                             continue
                         vm = VLAN_RE.match(vlan)
                         if not vm:
@@ -148,7 +156,8 @@ class FabricModel:
         # switch L3 interfaces
         for sw in self._switches():
             db = sw.config_db
-            for table, kind in (("VLAN_INTERFACE", "svi"), ("INTERFACE", "routed"), ("LOOPBACK_INTERFACE", "loopback")):
+            for table, kind in (("VLAN_INTERFACE", "svi"), ("INTERFACE", "routed"), ("LOOPBACK_INTERFACE", "loopback"),
+                                ("PORTCHANNEL_INTERFACE", "routed")):
                 entries = db.get(table, {})
                 for key in entries:
                     parts = key.split("|")
@@ -167,7 +176,8 @@ class FabricModel:
                         node = ("loopback", sw.name, name)
                     self.ifs.append(L3If(
                         id=f"{sw.name}:{name}", device=sw.name, kind=kind, ip=ipaddress.ip_interface(prefix),
-                        domain=self.uf.find(node), vrf=self.vrf_group(sw, vrf), meta={"vrf_name": vrf or "default"},
+                        domain=self.uf.find(node), vrf=self.vrf_group(sw, vrf),
+                        meta={"vrf_name": vrf or "default", "node": node},
                     ))
 
         # SRX units
@@ -181,18 +191,99 @@ class FabricModel:
                     self.ifs.append(L3If(
                         id=f"{fw.name}:{u['name']}", device=fw.name, kind="srx", ip=a,
                         domain=self.uf.find(node), vrf=fw.routing_instance_of(u["name"]), entry_port=entry,
-                        unit=u["name"],
+                        unit=u["name"], meta={"node": node},
                     ))
 
         # host NICs
         for ep in (d for d in sim.devices.values() if isinstance(d, EndpointDevice)):
             for l3 in ep.l3_interfaces():
-                node, entry = self._attach(ep.name, l3["nic"], l3["vlan"])
+                phys = l3["nic"]
+                if l3.get("members"):  # bond: traffic leaves through a forwarding member
+                    node, entry = ("isolated", ep.name, l3["nic"], l3["vlan"]), None
+                    phys = l3["members"][0]
+                    for mem in l3["members"]:
+                        if self.lag.forwarding(ep.name, mem):
+                            n2, e2 = self._attach(ep.name, mem, l3["vlan"])
+                            if n2[0] != "isolated":
+                                node, entry, phys = n2, e2, mem
+                                break
+                else:
+                    node, entry = self._attach(ep.name, l3["nic"], l3["vlan"])
                 nic_id = f"{ep.name}:{l3['nic']}" + (f".{l3['vlan']}" if l3["vlan"] else "")
                 self.ifs.append(L3If(
                     id=nic_id, device=ep.name, kind="endpoint", ip=l3["ip"], domain=self.uf.find(node),
-                    entry_port=entry, gateway=l3["gateway"], meta={"nic": l3["nic"], "vlan": l3["vlan"]},
+                    entry_port=entry, gateway=l3["gateway"],
+                    meta={"nic": l3["nic"], "vlan": l3["vlan"], "node": node, "phys_nic": phys},
                 ))
+        self._build_adjacency()
+
+    def _build_adjacency(self) -> None:
+        """Switch-level L2 graph (for physical path tracing / per-hop checks)."""
+        self.adj: dict[Any, list[tuple[Any, tuple]]] = {}
+        for link in self.sim.links:
+            if not link.up:
+                continue
+            (da, pa), (db_, pb) = link.a, link.b
+            if (da, pa) in self.tag_map and (db_, pb) in self.tag_map and self.sim.devices[da].port_oper_up(pa):
+                ma, mb = self.tag_map[(da, pa)], self.tag_map[(db_, pb)]
+                for tag in set(ma) & set(mb):
+                    self.adj.setdefault(ma[tag], []).append((mb[tag], ("link", da, pa, db_, pb)))
+                    self.adj.setdefault(mb[tag], []).append((ma[tag], ("link", db_, pb, da, pa)))
+        by_vni: dict[str, list[Any]] = {}
+        for sw in self._switches():
+            if sw.config_db.get("VXLAN_TUNNEL"):
+                for f in sw.config_db.get("VXLAN_TUNNEL_MAP", {}).values():
+                    vm = VLAN_RE.match(str(f.get("vlan", "")))
+                    if vm:
+                        by_vni.setdefault(str(f.get("vni")), []).append(("vlan", sw.name, int(vm.group(1))))
+        for vni, nodes in by_vni.items():
+            for a in nodes:
+                for b in nodes:
+                    if a != b:
+                        self.adj.setdefault(a, []).append((b, ("vxlan", vni)))
+
+    def l2_path(self, src: L3If, dst: L3If) -> list[dict[str, Any]]:
+        """Switch hops (switch, in port, out port) between two L3 interfaces of one L2 domain."""
+        start, goal = src.meta.get("node"), dst.meta.get("node")
+        if not start or not goal or start[0] not in ("vlan", "routed") or goal[0] not in ("vlan", "routed"):
+            return []
+        prev: dict[Any, tuple[Any, tuple] | None] = {start: None}
+        queue = [start]
+        while queue and goal not in prev:
+            nxt = []
+            for n in queue:
+                for n2, edge in self.adj.get(n, []):
+                    if n2 not in prev:
+                        prev[n2] = (n, edge)
+                        nxt.append(n2)
+            queue = nxt
+        if goal not in prev:
+            return []
+        chain: list[tuple[Any, tuple | None]] = []
+        n = goal
+        while n is not None:
+            p = prev[n]
+            chain.append((n, p[1] if p else None))
+            n = p[0] if p else None
+        chain.reverse()
+        hops: list[dict[str, Any]] = []
+        in_port = src.entry_port[1] if src.entry_port and src.entry_port[0] == start[1] else None
+        for i, (node, _edge) in enumerate(chain):
+            out_edge = chain[i + 1][1] if i + 1 < len(chain) else None
+            if out_edge is None:
+                out_port = dst.entry_port[1] if dst.entry_port and dst.entry_port[0] == node[1] else None
+            elif out_edge[0] == "link":
+                out_port = out_edge[2]
+            else:
+                out_port = None
+            hops.append({"switch": node[1], "segment": f"Vlan{node[2]}" if node[0] == "vlan" else node[2],
+                         "in": in_port, "out": out_port,
+                         "via": "vxlan" if out_edge and out_edge[0] == "vxlan" else None})
+            if out_edge and out_edge[0] == "link":
+                in_port = out_edge[4]
+            else:
+                in_port = None
+        return hops
 
     def _attach(self, dev: str, port: str, tag: Any) -> tuple[Any, tuple[str, str] | None]:
         """Domain node reached by frames sent from dev:port with VLAN ``tag``."""
@@ -238,8 +329,10 @@ class FabricModel:
     def acl_verdict(self, entry: tuple[str, str], src: Any, dst: Any, proto: str, port: int | None) -> tuple[bool, str | None]:
         sw = self.sim.devices[entry[0]]
         db = sw.config_db
+        pc = self.lag.group_of(*entry) if self.lag.forwarding(*entry) else None
         for tname, t in db.get("ACL_TABLE", {}).items():
-            if entry[1] not in _ports_list(t.get("ports")):
+            bound = _ports_list(t.get("ports"))
+            if entry[1] not in bound and (pc is None or pc not in bound):
                 continue
             if str(t.get("stage", "ingress")).lower() != "ingress" or t.get("type", "L3") not in ("L3", "L3V6"):
                 continue
@@ -291,39 +384,79 @@ class Fabric:
         m = model or self.model()
         protocol = (protocol or "icmp").lower()
         port = int(port) if port not in (None, "") else None
+        # RoCEv2 is UDP/4791 for firewalls and ACLs, plus lossless-path checks.
+        l4, l4port = ("udp", ROCE_UDP_PORT) if protocol == "roce" else (protocol, port)
         try:
             s = m.resolve(src)
             d_ip = m.resolve(dst).ip.ip if not _is_ip(dst) else ipaddress.ip_address(dst)
         except LookupError as e:
-            return {"reachable": False, "reason": str(e), "forward": [], "return": []}
-        ok, fwd, reason, target = self._walk(m, s, d_ip, protocol, port, stateful_return=False)
+            return {"reachable": False, "reason": str(e), "forward": [], "return": [], "path": []}
+        segs: list[dict[str, Any]] = []
+        ok, fwd, reason, target = self._walk(m, s, d_ip, l4, l4port, stateful_return=False, segments=segs)
         result: dict[str, Any] = {
-            "source": s.describe(), "destination": str(d_ip), "protocol": protocol, "port": port,
-            "reachable": ok, "forward": fwd, "return": [], "reason": reason,
+            "source": s.describe(), "destination": str(d_ip), "protocol": protocol, "port": l4port,
+            "reachable": ok, "forward": fwd, "return": [], "reason": reason, "path": segs,
         }
         if ok and target is not None and target.kind == "endpoint":
-            rok, back, rreason, _ = self._walk(m, target, s.ip.ip, protocol, None, stateful_return=True)
+            rok, back, rreason, _ = self._walk(m, target, s.ip.ip, l4, None, stateful_return=True)
             result["return"] = back
             if not rok:
                 result.update(reachable=False, reason=f"return path failed: {rreason}")
+        if protocol == "roce" and result["reachable"]:
+            result["roce"] = self._roce_checks(m, s, target, segs)
         return result
+
+    def _roce_checks(self, m: FabricModel, src: L3If, dst: L3If | None, segs: list[dict[str, Any]]) -> dict[str, Any]:
+        c = Checks()
+        sdev = self.sim.devices[src.device]
+        snic = sdev.nics.get(src.meta.get("phys_nic") or "", {}) if isinstance(sdev, EndpointDevice) else {}
+        dscp = int((snic.get("qos") or {}).get("roce_dscp", ROCE_DSCP))
+        prio = dscp >> 3
+        host_mtu = int(snic.get("mtu", 1500))
+        if snic:
+            check_host_nic(c, src.device, snic, prio, "sender")
+        for seg in segs:
+            if seg["kind"] == "srx":
+                c.add(seg["to"].split(":")[0], seg["to"], "firewall", False,
+                      "path traverses a firewall - RoCE needs a lossless switched/routed path")
+            for h in seg["hops"]:
+                sw = self.sim.devices[h["switch"]]
+                check_switch_hop(c, sw, h["in"], h["out"], dscp, host_mtu)
+                if h["via"] == "vxlan":
+                    c.add(h["switch"], h["segment"], "vxlan", True, "VXLAN tunnel - underlay QoS not modelled", "warn")
+        if dst is not None and dst.kind == "endpoint":
+            ddev = self.sim.devices[dst.device]
+            dnic = ddev.nics.get(dst.meta.get("phys_nic") or "", {}) if isinstance(ddev, EndpointDevice) else {}
+            if dnic:
+                check_host_nic(c, dst.device, dnic, prio, "receiver")
+        return {"lossless": c.lossless, "ecn": c.ecn and c.lossless, "dscp": dscp, "priority": prio,
+                "checks": c.items}
 
     def matrix(self, devices: list[str] | None = None, protocol: str = "icmp", port: int | None = None) -> dict[str, Any]:
         m = self.model()
         eps = [i for i in m.ifs if i.kind == "endpoint" and (not devices or i.device in devices)]
         out: dict[str, dict[str, bool]] = {}
+        lossless: dict[str, dict[str, bool]] = {}
         for a in eps:
             out[a.id] = {}
             for b in eps:
                 if a.device == b.device:
                     continue
-                out[a.id][b.id] = self.trace(a.id, str(b.ip.ip), protocol, port, model=m)["reachable"]
-        return {"endpoints": [{"id": i.id, "ip": str(i.ip)} for i in eps], "matrix": out}
+                t = self.trace(a.id, str(b.ip.ip), protocol, port, model=m)
+                out[a.id][b.id] = t["reachable"]
+                if "roce" in t:
+                    lossless.setdefault(a.id, {})[b.id] = t["roce"]["lossless"]
+        res: dict[str, Any] = {"endpoints": [{"id": i.id, "ip": str(i.ip)} for i in eps], "matrix": out}
+        if protocol == "roce":
+            res["lossless"] = lossless
+        return res
 
     # ---- packet walk ---------------------------------------------------
     def _walk(self, m: FabricModel, src_if: L3If, dst: Any, proto: str, port: int | None,
-              stateful_return: bool) -> tuple[bool, list[dict[str, Any]], str | None, L3If | None]:
+              stateful_return: bool, segments: list | None = None
+              ) -> tuple[bool, list[dict[str, Any]], str | None, L3If | None]:
         hops: list[dict[str, Any]] = []
+        segments = segments if segments is not None else []
         src_ip = src_if.ip.ip
         out_if = src_if
         if dst in src_if.ip.network:
@@ -345,8 +478,12 @@ class Fabric:
                     hops.append({"device": out_if.entry_port[0], "action": why})
                 if not allowed:
                     return False, hops, why, None
+            here = out_if.entry_port[0] if out_if.entry_port else out_if.device
+            cands.sort(key=lambda c: (c.meta.get("node") or (None, None))[1] != here)
             target = cands[0]
             hops.append({"device": target.device, "action": f"L2 {out_if.id} -> {target.id}"})
+            segments.append({"from": out_if.id, "to": target.id, "kind": target.kind,
+                             "hops": m.l2_path(out_if, target)})
 
             if target.ip.ip == dst:
                 if target.kind == "srx":

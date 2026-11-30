@@ -96,10 +96,16 @@ export function TopologyCanvas(p: Props) {
         const [sh, th] = sameTier ? (aLeft ? ['r', 'l'] : ['l', 'r']) : aAbove ? ['b', 't'] : ['t', 'b']
         const live = liveMatches ? linkState.get(pairKey(a, b)) : undefined
         const sa = live && statusByName.get(da)?.interfaces.find((x) => x.name === pa)
+        const sb = live && statusByName.get(db)?.interfaces.find((x) => x.name === pb)
+        const lagSt = (sa && sa.lag?.state) || (sb && sb.lag?.state)
+        const lagOther = sa && sb && sa.lag && sb.lag ? [sa.lag.state, sb.lag.state] : [lagSt]
         let cls = 'cable'
         if (invalid.has(i)) cls += ' invalid'
         else if (live && !live.up) cls += ' down'
         else if (sa && !sa.oper_up) cls += ' oper-down'
+        else if (lagOther.includes('suspended')) cls += ' oper-down'
+        else if (lagOther.some((x) => x === 'standby' || x === 'backup')) cls += ' up lag-standby'
+        else if (lagSt === 'bundled' || lagSt === 'active') cls += ' up lag'
         else if (live) cls += ' up'
         const selected = selection?.kind === 'link' && selection.index === i
         return {
@@ -110,7 +116,9 @@ export function TopologyCanvas(p: Props) {
           targetHandle: th,
           className: cls,
           selected,
-          label: showPortLabels || selected ? `${pa} ↔ ${pb}` : undefined,
+          label: showPortLabels || selected
+            ? `${pa} ↔ ${pb}${lagSt ? ` · ${[sa && sa.lag?.group, sb && sb.lag?.group].filter(Boolean).join('/')} ${lagSt}` : ''}`
+            : undefined,
           labelBgPadding: [4, 2] as [number, number],
           labelBgBorderRadius: 3,
           data: { index: i },

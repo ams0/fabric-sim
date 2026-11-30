@@ -21,8 +21,9 @@ RUN pip install --no-cache-dir . && useradd --create-home --uid 10001 sim
 COPY topologies ./topologies
 COPY examples ./examples
 USER sim
-# 8080 = UI + control API; 9001-9300 = per-device vendor APIs (as set in the topology)
-EXPOSE 8080 9001-9300
+# 8080 = UI + control API; 9001-9300 = per-device HTTP APIs; 8300-8399 = SRX NETCONF/SSH;
+# 50050-50199 = SONiC gNMI (as set in the topology)
+EXPOSE 8080 9001-9300 8300-8399 50050-50199
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/sim/status', timeout=2)"
 ENTRYPOINT ["fabric-sim"]

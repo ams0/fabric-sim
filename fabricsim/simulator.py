@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,7 @@ class Simulator:
     def __init__(self, topology: dict[str, Any]):
         self.topology = copy.deepcopy(topology)
         self.name = topology.get("name", "fabric")
+        self.started = time.time()
         self.fabric = Fabric(self)
         self._build()
 
@@ -83,6 +85,12 @@ class Simulator:
         if link is None or not link.up:
             return None
         return link.b if link.a == (dev, port) else link.a
+
+    def lag(self):
+        """Current LACP/MCLAG state (computed from config + cabling)."""
+        from .lag import compute
+
+        return compute(self)
 
     def link(self, lid: str) -> Link:
         for l in self.links:

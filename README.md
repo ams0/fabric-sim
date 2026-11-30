@@ -34,10 +34,10 @@ Registry for `linux/amd64` and `linux/arm64`:
 
 ```bash
 docker login ghcr.io            # the package is private while the repo is private (use a PAT with read:packages)
-docker run --rm -p 8080:8080 -p 9001-9300:9001-9300 ghcr.io/ams0/fabric-sim:latest
+PORTS="-p 8080:8080 -p 9001-9300:9001-9300 -p 8300-8399:8300-8399 -p 50050-50199:50050-50199"
+docker run --rm $PORTS ghcr.io/ams0/fabric-sim:latest
 # your own topology:
-docker run --rm -p 8080:8080 -p 9001-9300:9001-9300 -v $PWD/pod.yaml:/app/pod.yaml \
-  ghcr.io/ams0/fabric-sim:latest serve pod.yaml --host 0.0.0.0
+docker run --rm $PORTS -v $PWD/pod.yaml:/app/pod.yaml ghcr.io/ams0/fabric-sim:latest serve pod.yaml --host 0.0.0.0
 ```
 
 Tags: `latest` (default branch), `sha-<short>`, and `X.Y.Z` / `X.Y` for `vX.Y.Z` git tags.
@@ -46,10 +46,14 @@ To build it locally, run `docker build -t fabric-sim .`.
 ### CI
 
 `.github/workflows/ci.yml` runs on every push and PR:
-* pytest on Python 3.11, 3.12 and 3.13
+* pytest on Python 3.11, 3.12 and 3.13, including NETCONF tests with real Juniper PyEZ/ncclient
+  clients and gNMI tests with pygnmi
 * a UI typecheck and build
-* an end-to-end job that starts the simulator, onboards tenants through the vendor APIs, asserts
-  isolation, checks each device's own port, and hot-applies a generated B300 pod
+* an end-to-end job that:
+  * starts the simulator and onboards tenants through the vendor APIs, then asserts isolation
+  * checks each device's own port, NETCONF (PyEZ facts) and gNMI
+  * hot-applies a generated dual-homed B300 pod with RoCE rails and verifies backend tenant
+    isolation and lossless paths
 
 `.github/workflows/docker.yml` builds the image and smoke-tests the container (healthcheck, UI,
 Redfish, tenant example inside the container). It pushes to GHCR only from the default branch
@@ -67,19 +71,25 @@ and from `v*` tags.
     you can change the ports in the inspector.
   * Rename and delete devices, auto-layout, undo and redo, and import or export YAML.
 * **Generate pod:** builds a leaf/spine Clos from counts (spines, leaves, GPU nodes per leaf,
-  firewalls, border leaves) and SKUs. The same generator is on the CLI:
-  `fabric-sim generate --leaves 8 --gpus-per-leaf 16 > pod.yaml`.
+  firewalls, border leaves) and SKUs. Options add dual-homed nodes on MCLAG leaf pairs, a
+  rail-optimised backend fabric, and the lossless RoCE QoS template. The same generator is on the
+  CLI: `fabric-sim generate --leaves 8 --gpus-per-leaf 16 --dual-homed > pod.yaml`.
 * **Apply** hot-swaps the running topology:
   * Per-device listeners start and stop as needed.
   * Device configuration (CONFIG_DB, SRX config, host IPs) is kept for devices that still exist,
     unless you untick *keep device config*. If a SKU change removes ports, configuration on those
     ports is dropped.
-* **Live state:** status dots and port up counts, cables coloured by link state, and failure
-  injection (unplug a cable, power-cycle a GPU node). It also shows the running config of each
-  device.
-* **Devices:** endpoints, logins and API docs for every device.
-* **Reachability:** a colour-coded all-pairs matrix (ICMP, TCP or UDP with a port). Click a
-  cell to see the hop-by-hop trace and why traffic was allowed or dropped.
+* **Live state:**
+  * status dots and port up counts
+  * cables coloured by link state; LAG members drawn thicker when bundled and amber when standby
+  * PortChannel/bond member states and MCLAG domain state
+  * NETCONF/gNMI endpoints
+  * failure injection (unplug a cable, power-cycle a GPU node)
+  * an "apply RoCE QoS template" button and each device's running config
+* **Devices:** HTTP, NETCONF and gNMI endpoints, logins and API docs for every device.
+* **Reachability:** a colour-coded all-pairs matrix for ICMP, TCP/UDP with a port, or **RoCEv2**.
+  In RoCE mode, ✓ means lossless end to end and ! means reachable but lossy. Click a cell to see
+  the hop-by-hop trace, the switch ports it crosses, and any RoCE QoS problems found.
 
 For UI development, run `cd ui && npm run dev`. Vite serves the UI on :5173 and proxies `/sim`
 and `/devices` to the simulator on :8080.
@@ -112,6 +122,11 @@ table, list, entry and leaf level.
 | `sonic-vxlan` | `VXLAN_TUNNEL_LIST`, `VXLAN_TUNNEL_MAP_LIST`, `VXLAN_EVPN_NVO_LIST` |
 | `sonic-acl` | `ACL_TABLE_LIST`, `ACL_RULE_LIST` |
 | `sonic-static-route` | `STATIC_ROUTE_LIST` |
+| `sonic-portchannel`, `sonic-portchannel-interface` | `PORTCHANNEL_LIST`, `PORTCHANNEL_MEMBER_LIST`, `PORTCHANNEL_INTERFACE[_IPADDR]_LIST` |
+| `sonic-mclag` | `MCLAG_DOMAIN_LIST` (source_ip, peer_ip, peer_link), `MCLAG_INTERFACE_LIST` |
+| `sonic-port-qos-map`, `sonic-dscp-tc-map`, `sonic-tc-queue-map`, `sonic-tc-priority-group-map` | `PORT_QOS_MAP_LIST` (pfc_enable, maps), map lists (CONFIG_DB shape, e.g. `{"name":"AZURE","26":"3"}`) |
+| `sonic-queue`, `sonic-wred-profile`, `sonic-scheduler` | `QUEUE_LIST` (ifname, qindex range), `WRED_PROFILE_LIST` (ecn), `SCHEDULER_LIST` |
+| `sonic-buffer-pool`, `sonic-buffer-profile`, `sonic-buffer-pg`, `sonic-pfcwd` | buffer pools/profiles (`xoff` = lossless), `BUFFER_PG_LIST`, `PFC_WD_LIST` |
 
 ```bash
 curl -u admin:YourPaSsWoRd -X POST http://127.0.0.1:9002/restconf/data/sonic-vlan:sonic-vlan/VLAN \
@@ -123,9 +138,35 @@ curl -u admin:YourPaSsWoRd http://127.0.0.1:9002/restconf/data/openconfig-lldp:l
 Writes are validated as a whole, like SONiC's CVL, and are atomic. Invalid changes are rejected
 with a standard `ietf-restconf:errors` body. Examples: a member referencing an unknown port, a VLAN
 deleted while it still has members, a port untagged in two VLANs, a duplicate VNI, a VRF that
-doesn't exist. Read-only `openconfig-interfaces` (oper status) and `openconfig-lldp` (neighbors
-from the cabling) are provided for discovery. `/_sim/config_db` dumps or replaces the raw
-CONFIG_DB; this is a simulator-only helper.
+doesn't exist, a LAG member that also has its own VLAN membership, an MCLAG interface without a
+PortChannel, `pfc_enable` outside 0-7, or a buffer profile still in use. Read-only views are
+provided for discovery and state:
+* `openconfig-interfaces`: oper status, counters, and PortChannels with their members
+* `openconfig-lldp`: neighbours from the cabling
+* `openconfig-lacp`: per-member sync/collecting state
+* `openconfig-mclag`: domain oper status and peer
+
+`/_sim/config_db` dumps or replaces the raw CONFIG_DB; this is a simulator-only helper.
+
+### SONiC: gNMI (`gnmi_port`, insecure gRPC, `username`/`password` metadata)
+`Capabilities`, `Get`, `Set` and `Subscribe` are supported. `Subscribe` handles `ONCE`, `POLL`,
+and `STREAM` in `SAMPLE` or `ON_CHANGE` mode. Encodings are `JSON` and `JSON_IETF`.
+
+Paths use the same SONiC YANG models as RESTCONF, for example
+`/sonic-vlan:sonic-vlan/VLAN/VLAN_LIST[name=Vlan100]/vlanid`. OpenConfig paths are read-only:
+`interfaces` (with synthetic counters that increase while a port is up), `lldp`, `lacp`, `mclag`
+and `system`. A `Set` request applies all its deletes, replaces and updates as one validated
+transaction, so they all succeed or none do.
+
+```python
+from pygnmi.client import gNMIclient
+with gNMIclient(target=("127.0.0.1", 50052), username="admin", password="YourPaSsWoRd", insecure=True) as gc:
+    gc.set(update=[("/sonic-vlan:sonic-vlan/VLAN/VLAN_LIST", [{"name": "Vlan100", "vlanid": 100}])])
+    gc.get(path=["/openconfig-interfaces:interfaces/interface[name=Ethernet0]/state/counters"])
+```
+
+The gNMI schema is the official `openconfig/gnmi` proto, loaded into a private protobuf
+descriptor pool so it never clashes with client libraries in the same process.
 
 ### SRX: Junos REST API (`root` / `Juniper123`)
 `GET|POST /rpc/<rpc>[@attr=value...][?param=value]`, with a candidate/committed split, lock,
@@ -144,7 +185,7 @@ curl -u root:Juniper123 'http://127.0.0.1:9100/rpc/get-configuration@compare=rol
 The RPCs are `get-software-information`, `get-chassis-inventory`, `get-interface-information`,
 `get-zones-information`, `get-firewall-policies`, `get-route-information`,
 `get-lldp-neighbors-information`, `get-commit-information`, `get-configuration`,
-`load-configuration` (set/json, merge/replace/override, `rollback=N`), `commit-configuration`,
+`load-configuration` (set/text/json, merge/replace/override, `rollback=N`), `commit-configuration`,
 `lock-`/`unlock-configuration` and `discard-changes`. Operational output uses Junos JSON style
 (`[{"data": ...}]`).
 
@@ -152,15 +193,43 @@ Commit check rejects: interfaces that don't exist on the model, a `vlan-id` with
 `vlan-tagging`, zone or routing-instance interfaces that aren't configured, an interface in two
 zones, unknown zones, address-book entries or applications in policies, and invalid routes.
 
+### SRX: NETCONF over SSH (`netconf_port`)
+This follows RFC 6241/6242 with base 1.0 and 1.1 framing, and works with **Juniper PyEZ** and
+**ncclient**. Supported operations:
+* the standard ones: `get-config`, `edit-config` (`config-text`), `lock`/`unlock`, `commit`,
+  `validate`, `discard-changes` and `close-session`
+* every Junos RPC listed above, with replies rendered as Junos XML
+* `<command>` for common `show` commands
+
+```python
+from jnpr.junos import Device
+from jnpr.junos.utils.config import Config
+with Device(host="127.0.0.1", port=8300, user="root", passwd="Juniper123") as dev:
+    print(dev.facts["hostname"], dev.facts["version"])
+    with Config(dev, mode="exclusive") as cu:
+        cu.load("set security zones security-zone tenant-a", format="set")   # or format="text"
+        print(cu.diff()); cu.commit(comment="tenant-a")
+```
+
+Configuration is exchanged as set commands, curly-brace text (with Junos `replace:` semantics) or
+JSON. Junos *XML* configuration (`<configuration>` elements, the PyEZ default for
+`get_config()`) is not supported. Use `options={"format": "set"}` or `"text"` instead.
+
 ### GPU node: Redfish BMC + host agent (`root` / `0penBmc`)
 * **Redfish:** ServiceRoot, Systems/1 (power, `Boot` override PATCH, `ComputerSystem.Reset`),
   Processors (CPUs and GPUs as `ProcessorType: GPU`), EthernetInterfaces (MAC, link state),
   Managers/1/VirtualMedia/Cd (Insert/EjectMedia), Chassis, and SessionService (`X-Auth-Token`).
   Booting from Cd or PXE "reinstalls" the OS, which wipes the host network config. Set
   `provision_seconds` to simulate install time.
-* **Agent** (only while powered on with an OS): `/agent/v1/info|gpus|nics|lldp`,
-  `PUT /agent/v1/nics/eth0 {"address","gateway","vlan"}` (VLAN sub-interface optional), and
-  `POST /agent/v1/ping` (traces from the node's point of view).
+* **Agent** (only while powered on with an OS):
+  * `/agent/v1/info|gpus|nics|lldp`
+  * `PUT /agent/v1/nics/eth0 {"address","gateway","vlan","mtu"}` (the VLAN sub-interface is
+    optional)
+  * `PUT /agent/v1/nics/rdma0/qos {"trust":"dscp","pfc":[3],"ecn":true,"roce_dscp":26}`: NIC QoS
+    for RoCE, like `mlnx_qos`
+  * `PUT /agent/v1/bonds/bond0 {"mode":"802.3ad|active-backup|balance-xor","members":[...],"address",...}`,
+    whose status includes the LACP state of each member
+  * `POST /agent/v1/ping` (traces from the node's point of view)
 
 ### `host` devices
 These are always-on endpoints with a static IP from the topology, standing in for the internet,
@@ -174,8 +243,9 @@ storage and similar services.
 | `GET/PUT /sim/topology/spec?preserve_state=true`, `POST /sim/topology/validate` | read, hot-apply or validate the topology spec |
 | `GET /sim/catalog`, `POST /sim/generate` | available SKUs, models and versions; Clos generator |
 | `POST /sim/devices/{name}/power` `{"action":"on\|off\|cycle"}`, `GET /sim/devices/{name}/config` | GPU power, running config |
-| `POST /sim/reachability` `{"source":"gpu01","destination":"10.200.0.11","protocol":"tcp","port":22}` | forward and return trace with a reason |
-| `GET /sim/reachability/matrix?devices=gpu01,gpu02` | all-pairs matrix, ideal for isolation assertions in CI |
+| `POST /sim/devices/{name}/roce-qos` | load the reference lossless RoCE QoS template on a SONiC switch (simulator helper) |
+| `POST /sim/reachability` `{"source":"gpu01","destination":"10.200.0.11","protocol":"tcp\|udp\|icmp\|roce","port":22}` | forward and return trace with a reason, the switch ports it crosses, and RoCE checks |
+| `GET /sim/reachability/matrix?devices=gpu01,gpu02&protocol=roce` | all-pairs matrix (plus a `lossless` matrix for RoCE), ideal for isolation assertions in CI |
 | `GET /sim/l3-interfaces` | computed L3 interfaces, L2 domains and VRFs (for debugging) |
 | `POST /sim/links/{id}/down\|up` | failure injection |
 | `GET/PUT /sim/state`, `POST /sim/reset` | snapshot, restore and factory reset |
@@ -191,20 +261,43 @@ Sources and destinations can be `device`, `device:nic` or an IP address.
 * **SRX:** each routing-instance has its own connected and static routes. Zones and ordered
   policies are supported (address-books, address-sets, predefined and custom applications) with
   default deny, plus host-inbound-traffic at zone or interface level. Return traffic is stateful.
-* **SONiC ACLs:** ingress L3 tables on the port where traffic enters, evaluated by priority.
-* **Not modelled (yet):** NAT, LAG, BGP/EVPN control plane, ECMP, IPv6 forwarding, MAC/ARP
-  tables.
+* **SONiC ACLs:** ingress L3 tables on the port or PortChannel where traffic enters, evaluated
+  by priority.
+* **LAG / MCLAG** (`fabricsim/lag.py`) works out what LACP would negotiate. A PortChannel or
+  host-bond member is **bundled** when its far end is an LACP aggregator; it is **standby** when
+  LACP picked another partner system (for example a bond spanning two switches without MCLAG),
+  and **suspended** when the far end doesn't run LACP. Static PortChannels and active-backup or
+  balance-xor bonds are supported. An MCLAG domain is up when two switches have mirrored
+  `MCLAG_DOMAIN` entries and the peer link works. Same-named PortChannels in `MCLAG_INTERFACE`
+  then act as a single LACP system, so a bond dual-homed to the pair bundles both links. Only
+  bundled or active members carry traffic.
+* **RoCE** (`protocol: roce`, `fabricsim/qos.py`): the packet walk records the physical switch
+  ports it crosses and checks the lossless chain.
+  * **Sending NIC:** trust DSCP, PFC on the RoCE priority, ECN, MTU.
+  * **Each ingress port:** the DSCP→TC map, `pfc_enable`, and a lossless (`xoff`) buffer for the
+    priority group.
+  * **Each egress port:** `pfc_enable`, and a WRED/ECN profile on the queue.
+  * **Every port:** MTU.
+  * **Receiving NIC:** the same checks as the sender.
+  * **Firewall in the path:** fails the check.
+
+  The result reports `lossless` and `ecn` with a per-hop list of checks. RoCE traffic uses
+  UDP/4791 for firewall and ACL matching.
+* **Not modelled (yet):** NAT, BGP/EVPN control plane, ECMP hashing, IPv6 forwarding, MAC/ARP
+  tables, VXLAN underlay QoS.
 
 ## Writing topologies
 See `topologies/default.yaml`. Device fields are `name`, `type` (`sonic|srx|gpu_node|host`),
 `port`, `mgmt_ip` and `auth: {username, password, enabled}`. Each type also has its own options:
 * **sonic:** `hwsku` (sets the port count and speed), `version`, `role`, `ports`, `asn`,
-  `loopback`, `config_db` (initial overlay)
-* **srx:** `model` (sets the interface list), `version`, `interfaces`, `initial_config` (set commands)
+  `loopback`, `gnmi_port`, `config_db` (initial overlay)
+* **srx:** `model` (sets the interface list), `version`, `interfaces`, `netconf_port`,
+  `initial_config` (set commands)
 * **gpu_node:**
   * GPUs: `gpu_model` and `gpus` (count), with `gpu_memory_mib` as an override
   * compute: `model` (server), `cpu_model`, `cpu_sockets`, `cpu_cores`, `memory_gib`
-  * NICs: `nics`, or a `nic_profile` preset
+  * NICs: `nics` (each optionally with `qos`), or a `nic_profile` preset
+  * `bonds`: bonds present at boot
   * other: `power`, `os`, `bmc_firmware`, `provision_seconds`
 
 Extra keys such as `ui: {x, y}` (canvas position) are ignored by the simulator.
@@ -237,14 +330,25 @@ The generator can add a **rail-optimised backend fabric**: backend NIC *i* of ev
 cabled to rail switch *i*. Nodes are split into groups when a rail switch runs out of ports.
 
 ```bash
-fabric-sim generate --leaves 4 --gpus-per-leaf 8 --gpu-model B300 --nic-profile hgx-8rail-800g --backend-fabric
+fabric-sim generate --leaves 4 --gpus-per-leaf 8 --gpu-model B300 --nic-profile hgx-8rail-800g \
+    --backend-fabric --roce-qos --dual-homed > pod.yaml
+fabric-sim serve pod.yaml &
+python examples/backend_rail_roce.py   # one VLAN per tenant per rail; checks isolation + lossless paths
 ```
+
+* `--roce-qos` loads the lossless template (DSCP 26 → TC3, PFC on 3 and 4, lossless PG
+  buffers, ECN on queues 3-4, PFC watchdog) on the rail switches. It also sets `trust dscp`,
+  PFC 3, ECN and MTU 9000 on the backend NICs.
+* `--dual-homed` pairs the leaves as MCLAG peers and pre-loads PortChannel99 as the peer link,
+  one PortChannel per server port and the MCLAG domain. It cables `eth0` and `eth1` of each node
+  to both leaves of its pair as an LACP bond, so onboarding only needs to add VLANs to
+  `PortChannelN`.
 
 Links are written as `[devA:port, devB:port]`. `defaults: {<type>: {...}}` applies settings to
 every device of a type.
 
 ## Roadmap ideas
-* gNMI for SONiC and NETCONF over SSH for SRX (PyEZ / ncclient compatibility)
-* PortChannel/LAG and MCLAG, a BGP EVPN route view, source NAT on SRX
-* RoCE QoS/PFC/ECN config on rail switches, backend reachability checks, and InfiniBand (UFM API)
-* Persistent state file, and a UI view for SONiC/SRX configuration diffs
+* Junos XML configuration over NETCONF, and TLS for gNMI
+* A BGP EVPN route view, source NAT on SRX, and ECMP across spines
+* InfiniBand (UFM API) for IB backend fabrics, and congestion and PFC-storm simulation
+* A persistent state file, and a UI view for SONiC/SRX configuration diffs

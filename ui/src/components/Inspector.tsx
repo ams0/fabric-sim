@@ -47,6 +47,7 @@ interface DeviceProps {
   onDelete: () => void
   onPower: (action: 'on' | 'off' | 'cycle') => void
   onShowConfig: () => void
+  onRoceQos: () => void
   onSelectLink: (i: number) => void
 }
 
@@ -98,9 +99,21 @@ export function DeviceInspector(p: DeviceProps) {
                  onKeyDown={(e) => e.key === 'Enter' && commitName()} />
         </Field>
         <div className="row2">
-          <Field label="API port" hint={d.type === 'host' ? 'Optional' : 'Own HTTP listener'}>
+          <Field label="API port" hint={d.type === 'host' ? 'Optional' : d.type === 'srx' ? 'Junos REST' : d.type === 'sonic' ? 'RESTCONF' : 'Redfish + agent'}>
             <Text type="number" value={d.port} onChange={(v) => set({ port: num(v) ?? null })} placeholder="none" />
           </Field>
+          {d.type === 'srx' && (
+            <Field label="NETCONF port" hint="NETCONF over SSH (830 on hardware)">
+              <Text type="number" value={d.netconf_port} onChange={(v) => set({ netconf_port: num(v) ?? null })} placeholder="none" />
+            </Field>
+          )}
+          {d.type === 'sonic' && (
+            <Field label="gNMI port" hint="gRPC, insecure">
+              <Text type="number" value={d.gnmi_port} onChange={(v) => set({ gnmi_port: num(v) ?? null })} placeholder="none" />
+            </Field>
+          )}
+        </div>
+        <div className="row2">
           <Field label="Mgmt IP">
             <Text value={d.mgmt_ip} onChange={(v) => set({ mgmt_ip: v || undefined })} placeholder="192.168.0.x" />
           </Field>
@@ -277,6 +290,18 @@ export function DeviceInspector(p: DeviceProps) {
                 <span className="muted">{live.listen_error ?? 'none'}</span>
               )}
             </dd>
+            {live.listening?.netconf && (
+              <>
+                <dt>NETCONF</dt>
+                <dd><code>ssh -p {live.listening.netconf} {live.credentials?.username}@{host} -s netconf</code></dd>
+              </>
+            )}
+            {live.listening?.gnmi && (
+              <>
+                <dt>gNMI</dt>
+                <dd><code>{host}:{live.listening.gnmi}</code> (insecure)</dd>
+              </>
+            )}
             <dt>Mounted</dt>
             <dd>
               <a href={`/devices/${d.name}/docs`} target="_blank" rel="noreferrer">/devices/{d.name}/docs</a>
@@ -305,7 +330,43 @@ export function DeviceInspector(p: DeviceProps) {
               </>
             )}
             <button className="btn small" onClick={p.onShowConfig}>Show config</button>
+            {d.type === 'sonic' && (
+              <button className="btn small" onClick={p.onRoceQos} title="Load the reference lossless RoCE QoS template (PFC 3,4 + ECN) on all cabled ports">
+                Apply RoCE QoS template
+              </button>
+            )}
           </div>
+          {(live.lags?.length ?? 0) > 0 && (
+            <>
+              <h3 style={{ marginTop: 14 }}>{d.type === 'sonic' ? 'PortChannels' : 'Bonds'}</h3>
+              <ul className="lag-list">
+                {live.lags.map((g) => (
+                  <li key={g.name}>
+                    <span className={`dot ${g.oper_up ? 'ok' : 'error'}`} /> <b>{g.name}</b>{' '}
+                    <span className="muted">{g.mode}{g.mclag_domain ? ` · MCLAG domain ${g.mclag_domain}` : ''}</span>
+                    <div className="members">
+                      {Object.entries(g.members).map(([m, st]) => (
+                        <span key={m} className={`chip ${st}`}>{m}: {st}</span>
+                      ))}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {(live.mclag?.length ?? 0) > 0 && (
+            <>
+              <h3>MCLAG</h3>
+              <ul className="lag-list">
+                {live.mclag.map((m) => (
+                  <li key={m.domain}>
+                    <span className={`dot ${m.state === 'up' ? 'ok' : 'error'}`} /> domain <b>{m.domain}</b>{' '}
+                    {m.peer ? <>peer <b>{m.peer}</b></> : null} <span className="muted">{m.reason ?? m.state}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
         </section>
       )}
 

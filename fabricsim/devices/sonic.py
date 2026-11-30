@@ -19,6 +19,7 @@ Read-only OpenConfig views are provided for interfaces and LLDP.
 from __future__ import annotations
 
 import copy
+import time
 import ipaddress
 import re
 from typing import Any
@@ -63,7 +64,48 @@ LISTS: dict[str, dict[str, Any]] = {
     "ACL_TABLE_LIST": {"table": "ACL_TABLE", "keys": ["ACL_TABLE_NAME"], "module": "sonic-acl"},
     "ACL_RULE_LIST": {"table": "ACL_RULE", "keys": ["ACL_TABLE_NAME", "RULE_NAME"], "module": "sonic-acl"},
     "STATIC_ROUTE_LIST": {"table": "STATIC_ROUTE", "keys": ["vrf_name", "prefix"], "module": "sonic-static-route"},
+    # Link aggregation / multi-chassis LAG
+    "PORTCHANNEL_LIST": {"table": "PORTCHANNEL", "keys": ["name"], "module": "sonic-portchannel"},
+    "PORTCHANNEL_MEMBER_LIST": {"table": "PORTCHANNEL_MEMBER", "keys": ["name", "ifname"], "module": "sonic-portchannel"},
+    "PORTCHANNEL_INTERFACE_LIST": {"table": "PORTCHANNEL_INTERFACE", "keys": ["name"],
+                                   "module": "sonic-portchannel-interface"},
+    "PORTCHANNEL_INTERFACE_IPADDR_LIST": {"table": "PORTCHANNEL_INTERFACE", "keys": ["name", "ip-prefix"],
+                                          "module": "sonic-portchannel-interface"},
+    "MCLAG_DOMAIN_LIST": {"table": "MCLAG_DOMAIN", "keys": ["domain_id"], "module": "sonic-mclag"},
+    "MCLAG_INTERFACE_LIST": {"table": "MCLAG_INTERFACE", "keys": ["domain_id", "if_name"], "module": "sonic-mclag"},
+    # QoS / RoCE. Map tables keep SONiC's CONFIG_DB shape (e.g. {"name": "AZURE", "26": "3"}).
+    "PORT_QOS_MAP_LIST": {"table": "PORT_QOS_MAP", "keys": ["ifname"], "module": "sonic-port-qos-map"},
+    "DSCP_TO_TC_MAP_LIST": {"table": "DSCP_TO_TC_MAP", "keys": ["name"], "module": "sonic-dscp-tc-map"},
+    "TC_TO_QUEUE_MAP_LIST": {"table": "TC_TO_QUEUE_MAP", "keys": ["name"], "module": "sonic-tc-queue-map"},
+    "TC_TO_PRIORITY_GROUP_MAP_LIST": {"table": "TC_TO_PRIORITY_GROUP_MAP", "keys": ["name"],
+                                      "module": "sonic-tc-priority-group-map"},
+    "QUEUE_LIST": {"table": "QUEUE", "keys": ["ifname", "qindex"], "module": "sonic-queue"},
+    "WRED_PROFILE_LIST": {"table": "WRED_PROFILE", "keys": ["name"], "module": "sonic-wred-profile"},
+    "SCHEDULER_LIST": {"table": "SCHEDULER", "keys": ["name"], "module": "sonic-scheduler"},
+    "BUFFER_POOL_LIST": {"table": "BUFFER_POOL", "keys": ["name"], "module": "sonic-buffer-pool"},
+    "BUFFER_PROFILE_LIST": {"table": "BUFFER_PROFILE", "keys": ["name"], "module": "sonic-buffer-profile"},
+    "BUFFER_PG_LIST": {"table": "BUFFER_PG", "keys": ["ifname", "pg_num"], "module": "sonic-buffer-pg"},
+    "PFC_WD_LIST": {"table": "PFC_WD", "keys": ["ifname"], "module": "sonic-pfcwd"},
 }
+
+PC_RE = re.compile(r"^PortChannel\d{1,4}$")
+ECN_MODES = {"ecn_none", "ecn_green", "ecn_yellow", "ecn_red", "ecn_green_yellow", "ecn_green_red",
+             "ecn_yellow_red", "ecn_all"}
+
+
+def parse_index_range(v: Any) -> set[int]:
+    """'3-4' / '3,4' / 3 -> {3, 4}."""
+    out: set[int] = set()
+    for part in str(v).split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            a, b = part.split("-", 1)
+            out.update(range(int(a), int(b) + 1))
+        else:
+            out.add(int(part))
+    return out
 
 TABLE_LISTS: dict[str, list[str]] = {}
 MODULE_TABLES: dict[str, list[str]] = {}
@@ -209,13 +251,33 @@ class SonicSwitch(Device):
                 continue
             if "vlanid" in f and int(f["vlanid"]) != int(m.group(1)):
                 errs.append(f"VLAN {name}: vlanid {f['vlanid']} does not match name")
+        pcs = db.get("PORTCHANNEL", {})
+        pc_of: dict[str, str] = {}
+        for name, f in pcs.items():
+            if not PC_RE.match(name):
+                errs.append(f"PORTCHANNEL {name}: name must be PortChannel<0-9999>")
+            if str(f.get("min_links", "1")).isdigit() is False:
+                errs.append(f"PORTCHANNEL {name}: min_links must be an integer")
+        for key in db.get("PORTCHANNEL_MEMBER", {}):
+            pc, _, ifname = key.partition("|")
+            if pc not in pcs:
+                errs.append(f"PORTCHANNEL_MEMBER {key}: PORTCHANNEL {pc} does not exist")
+            if ifname not in port_tbl:
+                errs.append(f"PORTCHANNEL_MEMBER {key}: port {ifname} does not exist")
+            if ifname in pc_of:
+                errs.append(f"PORTCHANNEL_MEMBER {key}: {ifname} already member of {pc_of[ifname]}")
+            pc_of[ifname] = pc
+            if any(k.partition("|")[2] == ifname for k in db.get("VLAN_MEMBER", {})):
+                errs.append(f"PORTCHANNEL_MEMBER {key}: {ifname} has VLAN membership; configure it on {pc} instead")
+            if any(k.split("|")[0] == ifname for k in db.get("INTERFACE", {})):
+                errs.append(f"PORTCHANNEL_MEMBER {key}: {ifname} is a routed interface")
         untagged: dict[str, str] = {}
         for key, f in db.get("VLAN_MEMBER", {}).items():
             vlan, _, ifname = key.partition("|")
             if vlan not in vlans:
                 errs.append(f"VLAN_MEMBER {key}: VLAN {vlan} does not exist")
-            if ifname not in port_tbl:
-                errs.append(f"VLAN_MEMBER {key}: port {ifname} does not exist")
+            if ifname not in port_tbl and ifname not in pcs:
+                errs.append(f"VLAN_MEMBER {key}: interface {ifname} does not exist")
             mode = f.get("tagging_mode", "untagged")
             if mode not in ("tagged", "untagged", "priority_tagged"):
                 errs.append(f"VLAN_MEMBER {key}: invalid tagging_mode {mode}")
@@ -232,7 +294,8 @@ class SonicSwitch(Device):
         for name, f in db.get("VRF", {}).items():
             if f.get("vni"):
                 vnis.setdefault(str(f["vni"]), f"VRF {name}")
-        for table, parent_tbl in (("VLAN_INTERFACE", "VLAN"), ("INTERFACE", "PORT"), ("LOOPBACK_INTERFACE", None)):
+        for table, parent_tbl in (("VLAN_INTERFACE", "VLAN"), ("INTERFACE", "PORT"), ("LOOPBACK_INTERFACE", None),
+                                  ("PORTCHANNEL_INTERFACE", "PORTCHANNEL")):
             entries = db.get(table, {})
             for key, f in entries.items():
                 parts = key.split("|")
@@ -272,8 +335,9 @@ class SonicSwitch(Device):
         for name, f in acl_tables.items():
             if f.get("type", "L3") not in ("L3", "L3V6", "MIRROR", "L2", "CTRLPLANE"):
                 errs.append(f"ACL_TABLE {name}: unsupported type {f.get('type')}")
-            for p in f.get("ports", []) or []:
-                if p not in port_tbl and not VLAN_RE.match(p):
+            ports_v = f.get("ports", []) or []
+            for p in (ports_v.split(",") if isinstance(ports_v, str) else ports_v):
+                if p not in port_tbl and p not in pcs and not VLAN_RE.match(p):
                     errs.append(f"ACL_TABLE {name}: bound port {p} does not exist")
             if f.get("stage", "ingress").lower() not in ("ingress", "egress"):
                 errs.append(f"ACL_TABLE {name}: invalid stage {f.get('stage')}")
@@ -304,6 +368,112 @@ class SonicSwitch(Device):
                         ipaddress.ip_address(nh)
                     except ValueError:
                         errs.append(f"STATIC_ROUTE {key}: invalid nexthop {nh}")
+        errs += SonicSwitch._validate_mclag(db, port_tbl, pcs)
+        errs += SonicSwitch._validate_qos(db, port_tbl, pcs)
+        return errs
+
+    @staticmethod
+    def _validate_mclag(db: dict, port_tbl: dict, pcs: dict) -> list[str]:
+        errs: list[str] = []
+        domains = db.get("MCLAG_DOMAIN", {})
+        for did, f in domains.items():
+            if not did.isdigit() or not 1 <= int(did) <= 4095:
+                errs.append(f"MCLAG_DOMAIN {did}: domain_id must be 1-4095")
+            for fld in ("source_ip", "peer_ip"):
+                try:
+                    ipaddress.IPv4Address(str(f.get(fld, "")))
+                except ValueError:
+                    errs.append(f"MCLAG_DOMAIN {did}: {fld} is mandatory and must be an IPv4 address")
+            pl = f.get("peer_link")
+            if pl and pl not in pcs and pl not in port_tbl:
+                errs.append(f"MCLAG_DOMAIN {did}: peer_link {pl} does not exist")
+        for key in db.get("MCLAG_INTERFACE", {}):
+            did, _, ifn = key.partition("|")
+            if did not in domains:
+                errs.append(f"MCLAG_INTERFACE {key}: MCLAG_DOMAIN {did} does not exist")
+            if ifn not in pcs:
+                errs.append(f"MCLAG_INTERFACE {key}: PORTCHANNEL {ifn} does not exist")
+            elif domains.get(did, {}).get("peer_link") == ifn:
+                errs.append(f"MCLAG_INTERFACE {key}: the peer-link cannot be an MCLAG member interface")
+        return errs
+
+    @staticmethod
+    def _validate_qos(db: dict, port_tbl: dict, pcs: dict) -> list[str]:
+        errs: list[str] = []
+        maps = {t: db.get(t, {}) for t in ("DSCP_TO_TC_MAP", "TC_TO_QUEUE_MAP", "TC_TO_PRIORITY_GROUP_MAP")}
+        bounds = {"DSCP_TO_TC_MAP": (63, 7), "TC_TO_QUEUE_MAP": (7, 7), "TC_TO_PRIORITY_GROUP_MAP": (7, 7)}
+        for t, entries in maps.items():
+            kmax, vmax = bounds[t]
+            for name, f in entries.items():
+                for k, v in f.items():
+                    if not (str(k).isdigit() and 0 <= int(k) <= kmax and str(v).isdigit() and 0 <= int(v) <= vmax):
+                        errs.append(f"{t} {name}: invalid mapping {k} -> {v} (keys 0-{kmax}, values 0-{vmax})")
+        field_map = {"dscp_to_tc_map": "DSCP_TO_TC_MAP", "tc_to_queue_map": "TC_TO_QUEUE_MAP",
+                     "tc_to_pg_map": "TC_TO_PRIORITY_GROUP_MAP"}
+        for ifn, f in db.get("PORT_QOS_MAP", {}).items():
+            if ifn != "global" and ifn not in port_tbl and ifn not in pcs:
+                errs.append(f"PORT_QOS_MAP {ifn}: interface does not exist")
+            for fld, t in field_map.items():
+                if fld in f and f[fld] not in maps[t]:
+                    errs.append(f"PORT_QOS_MAP {ifn}: {fld} {f[fld]} not found in {t}")
+            if "pfc_enable" in f:
+                try:
+                    if not parse_index_range(f["pfc_enable"]) <= set(range(8)):
+                        raise ValueError
+                except ValueError:
+                    errs.append(f"PORT_QOS_MAP {ifn}: pfc_enable must list priorities 0-7, got {f['pfc_enable']}")
+        wred = db.get("WRED_PROFILE", {})
+        for name, f in wred.items():
+            if f.get("ecn", "ecn_none") not in ECN_MODES:
+                errs.append(f"WRED_PROFILE {name}: invalid ecn mode {f.get('ecn')}")
+            for color in ("green", "yellow", "red"):
+                lo, hi = f.get(f"{color}_min_threshold"), f.get(f"{color}_max_threshold")
+                if lo is not None and hi is not None and int(lo) > int(hi):
+                    errs.append(f"WRED_PROFILE {name}: {color}_min_threshold > {color}_max_threshold")
+                prob = f.get(f"{color}_drop_probability")
+                if prob is not None and not 0 <= int(prob) <= 100:
+                    errs.append(f"WRED_PROFILE {name}: {color}_drop_probability must be 0-100")
+        sched = db.get("SCHEDULER", {})
+        for name, f in sched.items():
+            if f.get("type", "DWRR") not in ("DWRR", "WRR", "STRICT"):
+                errs.append(f"SCHEDULER {name}: type must be DWRR, WRR or STRICT")
+        for key, f in db.get("QUEUE", {}).items():
+            ifn, _, q = key.partition("|")
+            if ifn not in port_tbl:
+                errs.append(f"QUEUE {key}: port {ifn} does not exist")
+            try:
+                if not parse_index_range(q) <= set(range(8)):
+                    raise ValueError
+            except ValueError:
+                errs.append(f"QUEUE {key}: queue index must be within 0-7")
+            if "wred_profile" in f and f["wred_profile"] not in wred:
+                errs.append(f"QUEUE {key}: WRED_PROFILE {f['wred_profile']} does not exist")
+            if "scheduler" in f and f["scheduler"] not in sched:
+                errs.append(f"QUEUE {key}: SCHEDULER {f['scheduler']} does not exist")
+        pools = db.get("BUFFER_POOL", {})
+        for name, f in pools.items():
+            if f.get("type", "ingress") not in ("ingress", "egress"):
+                errs.append(f"BUFFER_POOL {name}: type must be ingress or egress")
+        profiles = db.get("BUFFER_PROFILE", {})
+        for name, f in profiles.items():
+            if f.get("pool") not in pools:
+                errs.append(f"BUFFER_PROFILE {name}: pool {f.get('pool')} does not exist")
+        for key, f in db.get("BUFFER_PG", {}).items():
+            ifn, _, pg = key.partition("|")
+            if ifn not in port_tbl:
+                errs.append(f"BUFFER_PG {key}: port {ifn} does not exist")
+            try:
+                if not parse_index_range(pg) <= set(range(8)):
+                    raise ValueError
+            except ValueError:
+                errs.append(f"BUFFER_PG {key}: priority group must be within 0-7")
+            if f.get("profile") not in profiles:
+                errs.append(f"BUFFER_PG {key}: BUFFER_PROFILE {f.get('profile')} does not exist")
+        for ifn, f in db.get("PFC_WD", {}).items():
+            if ifn != "GLOBAL" and ifn not in port_tbl:
+                errs.append(f"PFC_WD {ifn}: port does not exist")
+            if f.get("action", "drop") not in ("drop", "forward", "alert"):
+                errs.append(f"PFC_WD {ifn}: action must be drop, forward or alert")
         return errs
 
     def commit(self, new_db: dict) -> None:
@@ -414,7 +584,14 @@ class SonicSwitch(Device):
         return out
 
     def write(self, method: str, tgt: dict, body: Any) -> int:
+        """Apply one RESTCONF operation atomically (validate + commit)."""
         db = copy.deepcopy(self.config_db)
+        status = self.apply_op(db, method, tgt, body)
+        self.commit(db)
+        return status
+
+    def apply_op(self, db: dict, method: str, tgt: dict, body: Any) -> int:
+        """Apply one operation to ``db`` in place without validating/committing."""
         lvl = tgt["level"]
 
         if method == "DELETE":
@@ -434,7 +611,6 @@ class SonicSwitch(Device):
                     if ln == "PORT_LIST":
                         continue  # physical ports cannot be deleted
                     self._clear_list(db, ln)
-            self.commit(db)
             return 204
 
         if lvl == "leaf":
@@ -454,7 +630,6 @@ class SonicSwitch(Device):
             if method == "POST" and tgt["leaf"] in fields:
                 raise RestconfError(409, "resource-denied", "leaf already exists")
             fields[tgt["leaf"]] = v
-            self.commit(db)
             return 204 if method != "POST" else 201
 
         scope = self._lists_in_scope(tgt)
@@ -484,7 +659,6 @@ class SonicSwitch(Device):
             else:  # PUT
                 created = created or key not in self.config_db.get(ldef["table"], {})
                 table[key] = fields
-        self.commit(db)
         return 201 if created else 204
 
     @staticmethod
@@ -517,10 +691,12 @@ class SonicSwitch(Device):
             cfg = {"name": p, "mtu": int(f.get("mtu", 9100)), "enabled": f.get("admin_status", "up") == "up",
                    "description": f.get("description", "")}
             state = dict(cfg)
+            up = self.port_oper_up(p)
             state.update({
                 "admin-status": "UP" if cfg["enabled"] else "DOWN",
-                "oper-status": "UP" if self.port_oper_up(p) else "DOWN",
+                "oper-status": "UP" if up else "DOWN",
                 "mac-address": self.port_mac(p),
+                "counters": self._counters(p, int(f.get("speed", 0)), up),
             })
             out.append({
                 "name": p,
@@ -528,7 +704,62 @@ class SonicSwitch(Device):
                 "state": state,
                 "openconfig-if-ethernet:ethernet": {"state": {"port-speed": f"SPEED_{int(f.get('speed', 0)) // 1000}GB"}},
             })
+        lag = self.sim.lag()
+        for pc, f in self.config_db.get("PORTCHANNEL", {}).items():
+            g = lag.groups.get((self.name, pc), {"oper_up": False, "members": {}})
+            cfg = {"name": pc, "mtu": int(f.get("mtu", 9100)), "enabled": f.get("admin_status", "up") == "up",
+                   "type": "iana-if-type:ieee8023adLag"}
+            out.append({"name": pc, "config": cfg,
+                        "state": dict(cfg, **{"admin-status": "UP" if cfg["enabled"] else "DOWN",
+                                              "oper-status": "UP" if g["oper_up"] else "DOWN"}),
+                        "openconfig-if-aggregate:aggregation": {"state": {
+                            "member": list(g["members"]), "lag-type": "LACP" if g.get("lacp", True) else "STATIC"}}})
         return {"openconfig-interfaces:interfaces": {"interface": out}}
+
+    def _counters(self, port: str, speed_mbps: int, up: bool) -> dict[str, int]:
+        """Synthetic, monotonically increasing counters (a few % line rate while up)."""
+        if not up:
+            return {k: 0 for k in ("in-octets", "out-octets", "in-pkts", "out-pkts", "in-errors", "out-errors",
+                                   "in-discards", "out-discards")}
+        elapsed = max(0.0, time.time() - self.sim.started)
+        load = 0.02 + (sum(map(ord, self.name + port)) % 7) / 100  # 2-8 % utilisation, stable per port
+        rate = speed_mbps * 1e6 / 8 * load
+        octets = int(elapsed * rate)
+        return {"in-octets": octets, "out-octets": int(octets * 0.93), "in-pkts": octets // 4096,
+                "out-pkts": int(octets * 0.93) // 4096, "in-errors": 0, "out-errors": 0,
+                "in-discards": 0, "out-discards": 0}
+
+    def oc_lacp(self) -> dict[str, Any]:
+        lag = self.sim.lag()
+        ifs = []
+        for pc in self.config_db.get("PORTCHANNEL", {}):
+            g = lag.groups.get((self.name, pc), {"members": {}, "oper_up": False, "lacp": True})
+            members = []
+            for m, st in g["members"].items():
+                ps = lag.port_state.get((self.name, m), {})
+                members.append({"interface": m, "state": {
+                    "interface": m, "synchronization": "IN_SYNC" if st == "bundled" else "OUT_SYNC",
+                    "collecting": st == "bundled", "distributing": st == "bundled", "aggregatable": st != "down",
+                    "fabricsim-state": st, "partner": ps.get("partner"), "reason": ps.get("reason")}})
+            ifs.append({"name": pc, "state": {"name": pc, "lacp-mode": "ACTIVE" if g["lacp"] else "STATIC",
+                                              "oper-status": "UP" if g["oper_up"] else "DOWN",
+                                              "mclag-domain": g.get("mclag_domain")},
+                        "members": {"member": members}})
+        return {"openconfig-lacp:lacp": {"interfaces": {"interface": ifs}}}
+
+    def oc_mclag(self) -> dict[str, Any]:
+        lag = self.sim.lag()
+        doms = []
+        for did, f in self.config_db.get("MCLAG_DOMAIN", {}).items():
+            st = lag.mclag.get((self.name, did), {})
+            ifs = [k.partition("|")[2] for k in self.config_db.get("MCLAG_INTERFACE", {}) if k.partition("|")[0] == did]
+            doms.append({"domain-id": int(did) if did.isdigit() else did, "config": dict(f), "state": {
+                "oper-status": "OPER_UP" if st.get("state") == "up" else "OPER_DOWN",
+                "role": "ACTIVE" if st.get("peer") and self.name < st["peer"] else "STANDBY",
+                "peer-switch": st.get("peer"), "reason": st.get("reason")},
+                "interfaces": [{"name": i, "oper-status": "UP" if lag.groups.get((self.name, i), {}).get("oper_up")
+                                else "DOWN"} for i in ifs]})
+        return {"openconfig-mclag:mclag": {"mclag-domains": {"mclag-domain": doms}}}
 
     def oc_lldp(self) -> dict[str, Any]:
         ifs = []
@@ -576,6 +807,11 @@ class SonicSwitch(Device):
                     if request.method != "GET":
                         raise RestconfError(405, "operation-not-supported", "read-only")
                     return JSONResponse(dev.oc_system())
+                for prefix, fn in (("openconfig-lacp:lacp", dev.oc_lacp), ("openconfig-mclag:mclag", dev.oc_mclag)):
+                    if sub.startswith(prefix):
+                        if request.method != "GET":
+                            raise RestconfError(405, "operation-not-supported", "read-only")
+                        return JSONResponse(fn())
                 if sub.startswith("openconfig-lldp:lldp"):
                     if request.method != "GET":
                         raise RestconfError(405, "operation-not-supported", "read-only")

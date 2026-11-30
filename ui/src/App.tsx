@@ -320,6 +320,8 @@ export default function App() {
                 <span><i className="lg up" />link up</span>
                 <span><i className="lg oper-down" />oper down</span>
                 <span><i className="lg down" />unplugged</span>
+                <span><i className="lg lag" />LAG bundled</span>
+                <span><i className="lg lag-standby" />LAG standby</span>
                 <span><i className="lg draft" />not applied</span>
               </div>
             </div>
@@ -332,6 +334,7 @@ export default function App() {
                   onRename={(n) => { setDraft(renameDevice(draft, selDevice.name, n)); setSelection({ kind: 'device', name: n }) }}
                   onDelete={() => { setDraft(removeDevices(draft, new Set([selDevice.name]))); setSelection(null) }}
                   onPower={async (a) => { try { await api.power(selDevice.name, a); setStatus(await api.status()) } catch (e) { onError((e as Error).message) } }}
+                  onRoceQos={async () => { try { const r = await api.roceQos(selDevice.name); toast(`RoCE QoS template applied to ${r.ports.length} ports on ${selDevice.name}`); setStatus(await api.status()) } catch (e) { onError((e as Error).message) } }}
                   onShowConfig={async () => { try { setConfigView({ name: selDevice.name, data: await api.deviceConfig(selDevice.name) }) } catch (e) { onError((e as Error).message) } }}
                   onSelectLink={(i) => setSelection({ kind: 'link', index: i })}
                 />

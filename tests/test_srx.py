@@ -69,3 +69,17 @@ def test_json_merge(client):
     assert rpc(c, "load-configuration", body, format="json", action="merge").status_code == 200
     cfg = c.get("/rpc/get-configuration", auth=SRX).json()["configuration"]
     assert "10.0.0.1" in cfg["system"]["ntp"]["server"] and "host-name" in cfg["system"]
+
+
+def test_text_format_replace_semantics(client):
+    c = client("fw1")
+    rpc(c, "load-configuration", "set system ntp server 10.0.0.1\nset system ntp server 10.0.0.2\n"
+                                 "set system name-server 1.1.1.1", format="set")
+    # action=replace only swaps the subtree tagged replace:, everything else merges
+    rpc(c, "load-configuration", "system { replace: ntp { server 10.9.9.9; } domain-name lab; }",
+        format="text", action="replace")
+    cfg = rpc(c, "get-configuration", format="set").text
+    assert "ntp server 10.9.9.9" in cfg and "10.0.0.1" not in cfg
+    assert "name-server 1.1.1.1" in cfg and "domain-name lab" in cfg
+    rpc(c, "load-configuration", "system { host-name only; }", format="text", action="override")
+    assert rpc(c, "get-configuration", format="set").text.strip() == "set system host-name only"

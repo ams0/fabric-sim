@@ -8,17 +8,19 @@
 #       gpu01  gpu02  gpu03  gpu04
 #
 # Each device's vendor API is served on its own port AND mounted under
-# http://127.0.0.1:8080/devices/<name>.
+# http://127.0.0.1:8080/devices/<name>. SONiC switches also speak gNMI
+# (gnmi_port) and the SRX speaks NETCONF over SSH (netconf_port).
 name: gpu-pod-1
 
 devices:
-  - {name: spine1, type: sonic, port: 9001, mgmt_ip: 192.168.0.1, asn: 65000, role: SpineRouter, loopback: 10.0.0.1/32}
-  - {name: leaf1,  type: sonic, port: 9002, mgmt_ip: 192.168.0.11, asn: 65101, loopback: 10.0.0.11/32}
-  - {name: leaf2,  type: sonic, port: 9003, mgmt_ip: 192.168.0.12, asn: 65102, loopback: 10.0.0.12/32}
+  - {name: spine1, type: sonic, port: 9001, gnmi_port: 50051, mgmt_ip: 192.168.0.1, asn: 65000, role: SpineRouter, loopback: 10.0.0.1/32}
+  - {name: leaf1,  type: sonic, port: 9002, gnmi_port: 50052, mgmt_ip: 192.168.0.11, asn: 65101, loopback: 10.0.0.11/32}
+  - {name: leaf2,  type: sonic, port: 9003, gnmi_port: 50053, mgmt_ip: 192.168.0.12, asn: 65102, loopback: 10.0.0.12/32}
 
   - name: fw1
     type: srx
     port: 9100           # a real SRX serves the REST API on 3000
+    netconf_port: 8300   # NETCONF over SSH (830 on a real device)
     mgmt_ip: 192.168.0.20
     model: SRX4600
     interfaces: [xe-0/0/0, xe-0/0/1, xe-0/0/2, xe-0/0/3]

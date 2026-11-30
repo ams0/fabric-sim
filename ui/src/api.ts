@@ -34,6 +34,7 @@ export const api = {
     call('POST', `/sim/devices/${encodeURIComponent(name)}/power`, { action }),
   deviceConfig: (name: string) => call<Record<string, unknown>>('GET', `/sim/devices/${encodeURIComponent(name)}/config`),
   reset: () => call('POST', '/sim/reset'),
+  roceQos: (name: string) => call<{ ports: string[] }>('POST', `/sim/devices/${encodeURIComponent(name)}/roce-qos`, {}),
   matrix: (protocol: string, port?: number) =>
     call<MatrixResult>('GET', `/sim/reachability/matrix?protocol=${protocol}${port ? `&port=${port}` : ''}`),
   trace: (source: string, destination: string, protocol: string, port?: number) =>

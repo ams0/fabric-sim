@@ -33,6 +33,8 @@ export interface GenParams {
   nic_profile: string
   backend_fabric: boolean
   rail_hwsku: string
+  roce_qos: boolean
+  dual_homed: boolean
 }
 
 export function GeneratorDialog({ catalog, onClose, onGenerate }: {
@@ -45,6 +47,7 @@ export function GeneratorDialog({ catalog, onClose, onGenerate }: {
     spine_hwsku: 'Accton-AS9726-32D', leaf_hwsku: 'Accton-AS9726-32D', sonic_version: '202405',
     srx_model: 'SRX4600', junos_version: '23.4R1.10', gpu_model: 'H100', gpus_per_node: null,
     nic_profile: 'frontend-only', backend_fabric: false, rail_hwsku: 'Mellanox-SN5600-O64',
+    roce_qos: false, dual_homed: false,
   })
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -54,7 +57,7 @@ export function GeneratorDialog({ catalog, onClose, onGenerate }: {
   const perNode = p.gpus_per_node ?? t.gpu_node.gpu_models[p.gpu_model]?.per_node ?? 8
   const profile = t.gpu_node.nic_profiles[p.nic_profile]?.nics ?? []
   const rails = p.backend_fabric ? profile.filter((x) => x.role === 'backend').length : 0
-  const nodes = p.leaves * p.gpus_per_leaf
+  const nodes = (p.dual_homed ? Math.floor(p.leaves / 2) : p.leaves) * p.gpus_per_leaf
   const railGroups = rails ? Math.ceil(nodes / (t.sonic.hwskus[p.rail_hwsku]?.ports ?? 64)) : 0
   const total = p.spines + p.leaves + p.firewalls + rails * railGroups
 
@@ -101,6 +104,12 @@ export function GeneratorDialog({ catalog, onClose, onGenerate }: {
           </select></label>
         <label className="field check"><input type="checkbox" checked={p.backend_fabric} disabled={!profile.some((x) => x.role === 'backend')}
                onChange={(e) => setP({ ...p, backend_fabric: e.target.checked })} /> Rail-optimised backend fabric</label>
+        <label className="field check"><input type="checkbox" checked={p.dual_homed}
+               onChange={(e) => setP({ ...p, dual_homed: e.target.checked })} /> Dual-homed nodes (MCLAG leaf pairs)</label>
+        {p.backend_fabric && (
+          <label className="field check"><input type="checkbox" checked={p.roce_qos}
+                 onChange={(e) => setP({ ...p, roce_qos: e.target.checked })} /> Pre-load lossless RoCE QoS</label>
+        )}
         {p.backend_fabric && (
           <label className="field"><span className="field-label">Rail switch SKU</span>
             <select value={p.rail_hwsku} onChange={s('rail_hwsku')}>{Object.keys(t.sonic.hwskus).map((k) => <option key={k}>{k}</option>)}</select></label>
@@ -109,7 +118,8 @@ export function GeneratorDialog({ catalog, onClose, onGenerate }: {
       </div>
       <div className="gen-summary">
         <b>{total}</b> network devices · <b>{nodes}</b> GPU nodes · <b>{nodes * perNode}</b> GPUs ·{' '}
-        <b>{p.leaves * p.spines + nodes + nodes * rails + p.firewalls * (p.border_leaves + (p.internet ? 1 : 0))}</b> cables
+        <b>{p.leaves * p.spines + nodes * (p.dual_homed ? 2 : 1) + (p.dual_homed ? p.leaves : 0) + nodes * rails + p.firewalls * (p.border_leaves + (p.internet ? 1 : 0))}</b> cables
+        {p.dual_homed && p.leaves % 2 === 1 && <> · <span style={{ color: 'var(--error)' }}>dual-homing needs an even number of leaves</span></>}
         {rails > 0 && <> · <b>{rails * railGroups}</b> rail switches</>}
       </div>
       {err && <div className="banner error">{err}</div>}

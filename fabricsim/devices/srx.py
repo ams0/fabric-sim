@@ -492,14 +492,25 @@ class SrxFirewall(Device):
         try:
             if fmt == "set":
                 warnings = jc.apply_set_commands(new, body)
+            elif fmt == "text":
+                # Junos semantics: override = whole config; merge/replace = merge, where
+                # "replace" also swaps out subtrees tagged with "replace:".
+                paths, replaces = jc.parse_text(body)
+                if action == "override":
+                    new = {}
+                elif action == "replace":
+                    for pth in replaces:
+                        jc.delete_path(new, pth)
+                for pth in paths:
+                    jc.set_path(new, pth)
             elif fmt == "json":
                 data = json.loads(body or "{}")
                 cfg = data.get("configuration", data)
-                if action in ("override", "replace"):
+                if action == "override":
                     new = {}
                 jc.deep_merge(new, cfg)
             else:
-                raise JunosRpcError(f"unsupported format '{fmt}' (use set or json)")
+                raise JunosRpcError(f"unsupported format '{fmt}' (use set, text or json)")
         except (jc.JunosSyntaxError, json.JSONDecodeError) as e:
             raise JunosRpcError(str(e)) from None
         self.candidate = new

@@ -83,17 +83,24 @@ def build_control_app(target: Simulator | Runtime) -> FastAPI:
     async def status():
         sim = rt.sim
         listening = rt.listening()
+        listening_all = rt.listening_all()
+        lag = sim.lag()
         out = []
         for d in sim.devices.values():
             ifs = []
             for p in d.interfaces():
                 peer = sim.peer(d.name, p)
                 link = sim._peers.get((d.name, p))
+                ls = lag.port_state.get((d.name, p))
                 ifs.append({"name": p, "admin_up": d.port_admin_up(p), "oper_up": d.port_oper_up(p),
                             "peer": f"{peer[0]}:{peer[1]}" if peer else None,
-                            "link": link.id if link else None})
+                            "link": link.id if link else None,
+                            "lag": {"group": ls["group"], "state": ls["state"]} if ls else None})
             s = d.summary()
-            s.update(interfaces=ifs, listening_port=listening.get(d.name), listen_error=rt.port_errors.get(d.name))
+            s.update(interfaces=ifs, listening_port=listening.get(d.name), listening=listening_all.get(d.name, {}),
+                     listen_error=rt.port_errors.get(d.name),
+                     lags=[{"name": g, **v} for (dn, g), v in lag.groups.items() if dn == d.name],
+                     mclag=[{"domain": dom, **v} for (dn, dom), v in lag.mclag.items() if dn == d.name])
             out.append(s)
         return {"name": sim.name, "generation": rt.generation, "devices": out,
                 "links": [l.as_dict() for l in sim.links]}
@@ -127,6 +134,29 @@ def build_control_app(target: Simulator | Runtime) -> FastAPI:
             raise HTTPException(400, "action must be on, off or cycle")
         d.reset_action(action)
         return d.summary()
+
+    @app.post("/sim/devices/{name}/roce-qos")
+    async def roce_qos(name: str, body: dict[str, Any] = Body(default={})):
+        """Simulator helper: load the reference lossless RoCE QoS template on a SONiC switch."""
+        import copy as _copy
+
+        from .devices.sonic import RestconfError, SonicSwitch
+        from .qos import merge_tables, roce_qos_template
+
+        d = dev_or_404(name)
+        if not isinstance(d, SonicSwitch):
+            raise HTTPException(400, "RoCE QoS template applies to SONiC switches only")
+        ports = body.get("ports") or [p for p in d.port_names if rt.sim.peer(d.name, p)]
+        if not ports:
+            raise HTTPException(400, "no cabled ports; pass {\"ports\": [...]}")
+        speed = int(d.config_db["PORT"].get(ports[0], {}).get("speed", 400000))
+        db = _copy.deepcopy(d.config_db)
+        merge_tables(db, roce_qos_template(ports, speed))
+        try:
+            d.commit(db)
+        except RestconfError as e:
+            raise HTTPException(400, e.message) from None
+        return {"device": name, "ports": ports}
 
     # ---- data plane -------------------------------------------------------
     @app.post("/sim/reachability")

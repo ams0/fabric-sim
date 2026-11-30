@@ -254,3 +254,23 @@ kbd { border: 1px solid var(--border); border-radius: 3px; padding: 0 4px; font-
 .nic-tr input, .nic-tr select { padding: 4px 4px; font-size: 12px; }
 .nic-tr.head span { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
 .gen-grid .span2 { grid-column: span 2; }
+.matrix td.lossy { background: #c9a35c; color: var(--white); font-weight: 700; }
+.hop-table { border-collapse: collapse; margin: 4px 0 10px; font-size: 12px; }
+.hop-table td { padding: 2px 8px 2px 0; }
+.checks { list-style: none; padding: 0; margin: 4px 0 10px; font-size: 12px; line-height: 1.5; }
+.checks li { padding: 2px 0; }
+.checks .sev { display: inline-block; width: 16px; font-weight: 700; }
+.checks .fail .sev { color: var(--error); }
+.checks .warn .sev { color: var(--warn); }
+.checks .ok .sev { color: var(--green); }
+.react-flow__edge.cable.lag path.react-flow__edge-path { stroke-width: 3.4; }
+.react-flow__edge.cable.lag-standby path.react-flow__edge-path { stroke: #c9a35c; stroke-dasharray: 5 4; stroke-width: 2.2; }
+.lg.lag { border-top-width: 4px; }
+.lg.lag-standby { border-top: 2px dashed #c9a35c; }
+.lag-list { list-style: none; padding: 0; margin: 0 0 8px; }
+.lag-list li { padding: 4px 0; border-bottom: 1px solid rgba(0,0,0,.06); }
+.lag-list .members { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.chip { font-size: 11px; padding: 1px 6px; border-radius: 99px; background: var(--white); border: 1px solid var(--border); }
+.chip.bundled, .chip.active { border-color: var(--green); color: var(--green); }
+.chip.standby, .chip.backup { border-color: #c9a35c; color: var(--warn); }
+.chip.suspended, .chip.down { border-color: #ebc4be; color: var(--error); }

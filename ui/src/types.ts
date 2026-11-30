@@ -18,6 +18,8 @@ export interface DeviceSpec {
   name: string
   type: DeviceType
   port?: number | null
+  netconf_port?: number | null
+  gnmi_port?: number | null
   mgmt_ip?: string
   ui?: { x: number; y: number }
   // type specific
@@ -98,6 +100,26 @@ export interface IfStatus {
   oper_up: boolean
   peer: string | null
   link: string | null
+  lag: { group: string; state: LagMemberState } | null
+}
+
+export type LagMemberState = 'bundled' | 'standby' | 'suspended' | 'active' | 'backup' | 'down' | 'up' | 'pending'
+
+export interface LagGroupStatus {
+  name: string
+  kind: 'portchannel' | 'bond'
+  lacp: boolean
+  oper_up: boolean
+  members: Record<string, LagMemberState>
+  mclag_domain: string | null
+  mode: string
+}
+
+export interface MclagStatus {
+  domain: string
+  state: 'up' | 'down'
+  peer: string | null
+  reason: string | null
 }
 
 export interface DeviceStatus {
@@ -109,7 +131,12 @@ export interface DeviceStatus {
   credentials: { username: string; password: string } | null
   interfaces: IfStatus[]
   listening_port: number | null
+  listening: { http?: number; netconf?: number; gnmi?: number }
   listen_error: string | null
+  netconf_port: number | null
+  gnmi_port: number | null
+  lags: LagGroupStatus[]
+  mclag: MclagStatus[]
   version?: string
   hwsku?: string
   role?: string
@@ -144,6 +171,23 @@ export interface TraceHop {
   action: string
 }
 
+export interface PathHop {
+  switch: string
+  segment: string
+  in: string | null
+  out: string | null
+  via: string | null
+}
+
+export interface RoceCheck {
+  device: string
+  where: string
+  check: string
+  ok: boolean
+  severity: 'ok' | 'warn' | 'fail'
+  detail: string
+}
+
 export interface TraceResult {
   source?: string
   destination?: string
@@ -151,11 +195,14 @@ export interface TraceResult {
   reason: string | null
   forward: TraceHop[]
   return: TraceHop[]
+  path?: { from: string; to: string; kind: string; hops: PathHop[] }[]
+  roce?: { lossless: boolean; ecn: boolean; dscp: number; priority: number; checks: RoceCheck[] }
 }
 
 export interface MatrixResult {
   endpoints: { id: string; ip: string }[]
   matrix: Record<string, Record<string, boolean>>
+  lossless?: Record<string, Record<string, boolean>>
 }
 
 export type Selection = { kind: 'device'; name: string } | { kind: 'link'; index: number } | null
