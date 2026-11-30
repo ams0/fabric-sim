@@ -30,6 +30,7 @@ interface Props {
   onChange: (spec: TopologySpec) => void
   onError: (msg: string) => void
   fitKey: number
+  onOpenTerminal: (device: string) => void
 }
 
 const pairKey = (a: string, b: string) => [a, b].sort().join('|')
@@ -190,6 +191,8 @@ export function TopologyCanvas(p: Props) {
       onConnect={onConnect}
       connectionMode={ConnectionMode.Loose}
       onNodeClick={(_, n) => onSelect({ kind: 'device', name: n.id })}
+      onNodeDoubleClick={(_, n) => p.onOpenTerminal(n.id)}
+      zoomOnDoubleClick={false}
       onEdgeClick={(_, e) => onSelect({ kind: 'link', index: (e.data as { index: number }).index })}
       onPaneClick={() => onSelect(null)}
       deleteKeyCode={['Delete', 'Backspace']}

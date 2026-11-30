@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { Activity, Cable, Copy, Trash2, X } from 'lucide-react'
+import { Activity, Cable, Copy, SquareTerminal, Trash2, X } from 'lucide-react'
 import type { Catalog, DeviceSpec, DeviceStatus, LinkStatus, NicRole, NicSpec, TopologySpec } from '../types'
 import { DeviceIcon } from './DeviceNode'
 import { freePorts, interfacesFor, linkEnds, nicSpeedGbps, splitEnd, TYPE_LABEL } from '../topology'
@@ -52,6 +52,7 @@ interface DeviceProps {
   onSelectLink: (i: number) => void
   onClose: () => void
   toast: (msg: string) => void
+  onTerminal: () => void
 }
 
 type InspTab = 'settings' | 'live' | 'cables'
@@ -108,6 +109,11 @@ export function DeviceInspector(p: DeviceProps) {
           <h2>{d.name}</h2>
           <div className="muted">{TYPE_LABEL[d.type]}{live ? ' · running' : ' · draft'}</div>
         </div>
+        {live && (live.listening?.ssh || live.ssh_port) && (
+          <button className="btn small" title="Open a terminal on this device" onClick={p.onTerminal}>
+            <SquareTerminal size={14} /> Terminal
+          </button>
+        )}
         <button className="icon-btn" title="Close" aria-label="Close inspector" onClick={p.onClose}><X size={16} /></button>
       </div>
       <div className="seg" role="tablist">

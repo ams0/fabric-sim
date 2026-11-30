@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ReactFlowProvider } from '@xyflow/react'
 import yaml from 'js-yaml'
 import { api } from './api'
@@ -8,6 +8,10 @@ import { DeviceInspector, EmptyInspector, LinkInspector } from './components/Ins
 import { GeneratorDialog, Modal } from './components/Dialogs'
 import { ReachabilityView } from './components/ReachabilityView'
 import { DevicesView } from './components/DevicesView'
+import type { TermSession } from './components/Terminal'
+
+// xterm.js is ~300 kB: load the terminal dock only when the first terminal is opened.
+const TerminalDock = lazy(() => import('./components/Terminal').then((m) => ({ default: m.TerminalDock })))
 import {
   BookOpen, CircleCheck, CircleDot, Cpu, Download, Globe, LayoutGrid, Network, Redo2, Rocket, RotateCcw, Route, Server,
   Shield, Sparkles, Tags, TriangleAlert, Undo2, Upload, Waypoints,
@@ -45,6 +49,29 @@ export default function App() {
   const [toasts, setToasts] = useState<Toast[]>([])
   const [connected, setConnected] = useState(true)
   const [fitKey, setFitKey] = useState(0)
+  const [terms, setTerms] = useState<TermSession[]>([])
+  const [termActive, setTermActive] = useState<string | null>(null)
+  const [termMode, setTermMode] = useState<'normal' | 'max' | 'min'>('normal')
+  const openTerminal = useCallback((device: string) => {
+    setTerms((ts) => {
+      const existing = ts.find((t) => t.device === device)
+      if (existing) {
+        setTermActive(existing.id)
+        return ts
+      }
+      const id = `${device}-${Date.now()}`
+      setTermActive(id)
+      return [...ts, { id, device, nonce: 0 }]
+    })
+    setTermMode((m) => (m === 'min' ? 'normal' : m))
+  }, [])
+  const closeTerminal = useCallback((id: string) => {
+    setTerms((ts) => {
+      const rest = ts.filter((t) => t.id !== id)
+      setTermActive((a) => (a === id ? rest[rest.length - 1]?.id ?? null : a))
+      return rest
+    })
+  }, [])
   const refit = () => setFitKey((k) => k + 1)
   const fileRef = useRef<HTMLInputElement>(null)
 
@@ -307,6 +334,7 @@ export default function App() {
           </div>
         </header>
 
+        <div className={`content ${terms.length && termMode === 'max' ? 'hidden' : ''}`}>
         {tab === 'design' && (
           <div className="workspace">
             <div className="canvas">
@@ -314,7 +342,7 @@ export default function App() {
                 <TopologyCanvas
                   draft={draft} status={status} liveMatches={liveMatches} catalog={catalog} selection={selection}
                   showPortLabels={showPortLabels} invalid={invalid} onSelect={setSelection} onChange={setDraft} onError={onError}
-                  fitKey={fitKey}
+                  fitKey={fitKey} onOpenTerminal={openTerminal}
                 />
               </ReactFlowProvider>
               <div className="float-toolbar" role="toolbar" aria-label="Topology tools">
@@ -379,6 +407,7 @@ export default function App() {
                   onSelectLink={(i) => setSelection({ kind: 'link', index: i })}
                   onClose={() => setSelection(null)}
                   toast={toast}
+                  onTerminal={() => openTerminal(selDevice.name)}
                 />
               ) : selLinkIdx !== undefined ? (
                 <LinkInspector
@@ -396,9 +425,20 @@ export default function App() {
         )}
 
         {tab === 'devices' && (
-          <DevicesView status={status} toast={toast} onOpen={(n) => { setSelection({ kind: 'device', name: n }); setTab('design') }} />
+          <DevicesView status={status} toast={toast} onTerminal={openTerminal}
+                       onOpen={(n) => { setSelection({ kind: 'device', name: n }); setTab('design') }} />
         )}
         {tab === 'reach' && <ReachabilityView generation={status?.generation ?? 0} onError={onError} />}
+        </div>
+        {terms.length > 0 && (
+          <Suspense fallback={<div className="term-dock min"><div className="term-bar"><span className="term-title">Loading terminal…</span></div></div>}>
+          <TerminalDock
+            sessions={terms} active={termActive} mode={termMode} devices={status?.devices ?? []}
+            onActivate={setTermActive} onClose={closeTerminal} onOpen={openTerminal} onMode={setTermMode}
+            onReconnect={(id) => setTerms((ts) => ts.map((t) => (t.id === id ? { ...t, nonce: t.nonce + 1 } : t)))}
+          />
+          </Suspense>
+        )}
       </main>
 
       {showGen && catalog && (

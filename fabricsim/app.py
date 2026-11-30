@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import Body, FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException, WebSocket
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -157,6 +157,13 @@ def build_control_app(target: Simulator | Runtime) -> FastAPI:
         except RestconfError as e:
             raise HTTPException(400, e.message) from None
         return {"device": name, "ports": ports}
+
+    @app.websocket("/sim/devices/{name}/terminal")
+    async def terminal(ws: WebSocket, name: str, cols: int = 100, rows: int = 30):
+        """Browser terminal: SSH (or the built-in console) to a device over a WebSocket."""
+        from .terminal import serve_terminal
+
+        await serve_terminal(ws, rt, name, max(20, min(cols, 500)), max(5, min(rows, 200)))
 
     # ---- data plane -------------------------------------------------------
     @app.post("/sim/reachability")

@@ -9,7 +9,7 @@ export default defineConfig({
   build: { outDir: '../fabricsim/ui_dist', emptyOutDir: true },
   server: {
     proxy: {
-      '/sim': 'http://127.0.0.1:8080',
+      '/sim': { target: 'http://127.0.0.1:8080', ws: true },
       '/devices': 'http://127.0.0.1:8080',
     },
   },

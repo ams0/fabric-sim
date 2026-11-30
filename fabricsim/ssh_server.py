@@ -80,13 +80,17 @@ async def _handle(process: asyncssh.SSHServerProcess, runtime: "Runtime", device
 
     out(shell.banner())
     try:
+        need_prompt = True
         while True:
-            process.stdout.write(shell.prompt())
+            if need_prompt:
+                process.stdout.write(shell.prompt())
+            need_prompt = True
             try:
                 line = await process.stdin.readline()
-            except asyncssh.BreakReceived:
-                continue
             except asyncssh.TerminalSizeChanged:
+                need_prompt = False  # window resized mid-line: keep the current prompt/input
+                continue
+            except asyncssh.BreakReceived:
                 continue
             if not line:  # EOF / ctrl-d
                 break

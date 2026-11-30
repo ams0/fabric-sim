@@ -16,6 +16,7 @@ dependencies = [
     "asyncssh>=2.14",
     "grpcio>=1.60",
     "protobuf>=4.25",
+    "websockets>=12",
 ]
 
 [project.optional-dependencies]
@@ -32,3 +33,7 @@ fabricsim = ["ui_dist/*", "ui_dist/**/*", "gnmi/gnmi.desc", "gnmi/proto/*.proto"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+filterwarnings = [
+    # pygnmi's background thread re-raises CANCELLED when a STREAM subscription is closed
+    "ignore:Exception in thread .*enqueue_updates:pytest.PytestUnhandledThreadExceptionWarning",
+]

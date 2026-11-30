@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { ExternalLink, Search } from 'lucide-react'
+import { ExternalLink, Search, SquareTerminal } from 'lucide-react'
 import type { DeviceType, NicSpec, SimStatus } from '../types'
 import { DeviceIcon } from './DeviceNode'
 import { CopyCmd } from './Inspector'
@@ -16,10 +16,11 @@ function nicLine(nics: NicSpec[]): string {
 
 const TYPES: DeviceType[] = ['sonic', 'srx', 'gpu_node', 'host']
 
-export function DevicesView({ status, onOpen, toast }: {
+export function DevicesView({ status, onOpen, toast, onTerminal }: {
   status: SimStatus | null
   onOpen: (name: string) => void
   toast: (m: string) => void
+  onTerminal: (name: string) => void
 }) {
   const [q, setQ] = useState('')
   const [types, setTypes] = useState<Set<DeviceType>>(new Set(TYPES))
@@ -90,8 +91,13 @@ export function DevicesView({ status, onOpen, toast }: {
                   <td><span className={`spill ${stCls}`}>{stLabel}</span></td>
                   <td className="small">{cabled.length ? `${up}/${cabled.length} up` : '—'}</td>
                   <td onClick={(e) => e.stopPropagation()}>
-                    {d.listening?.ssh ? <CopyCmd cmd={`ssh -p ${d.listening.ssh} ${d.ssh?.username ?? 'admin'}@${host}`} toast={toast} />
-                      : <span className="muted small">—</span>}
+                    {d.listening?.ssh ? (
+                      <div className="ssh-cell">
+                        <CopyCmd cmd={`ssh -p ${d.listening.ssh} ${d.ssh?.username ?? 'admin'}@${host}`} toast={toast} />
+                        <button className="icon-btn sm" title={`Open terminal on ${d.name}`} aria-label={`Open terminal on ${d.name}`}
+                                onClick={() => onTerminal(d.name)}><SquareTerminal size={15} /></button>
+                      </div>
+                    ) : <span className="muted small">—</span>}
                   </td>
                   <td className="small" onClick={(e) => e.stopPropagation()}>
                     <div className="apis">

@@ -114,6 +114,14 @@ Everything it does goes through the `/sim` API.
   * an "apply RoCE QoS template" button and each device's running config
 * **Devices:** searchable and filterable, with copy-ready `ssh` commands, HTTP/NETCONF/gNMI
   endpoints, logins and API docs for every device.
+* **Web terminal:** open a shell on any switch, firewall or GPU node right in the browser, from
+  the inspector's *Terminal* button, by double-clicking a node, or from the Devices page.
+  * Sessions open in a dock at the bottom with tabs, so several devices can stay open at once,
+    and they keep running while you switch pages.
+  * The dock can be maximized, minimized or reconnected.
+  * Each session is a real SSH session to the device's `ssh_port` (with a pty and resize),
+    bridged over a WebSocket and rendered with xterm.js. Devices without an SSH listener fall
+    back to the same CLI running in-process.
 * **Reachability:** a colour-coded all-pairs matrix for ICMP, TCP/UDP with a port, or **RoCEv2**.
   In RoCE mode, ✓ means lossless end to end and ! means reachable but lossy. Click a cell to see
   the hop-by-hop trace, the switch ports it crosses, and any RoCE QoS problems found.
@@ -294,6 +302,7 @@ storage and similar services.
 | `GET/PUT /sim/topology/spec?preserve_state=true`, `POST /sim/topology/validate` | read, hot-apply or validate the topology spec |
 | `GET /sim/catalog`, `POST /sim/generate` | available SKUs, models and versions; Clos generator |
 | `POST /sim/devices/{name}/power` `{"action":"on\|off\|cycle"}`, `GET /sim/devices/{name}/config` | GPU power, running config |
+| `WS /sim/devices/{name}/terminal?cols=&rows=` | browser terminal: JSON `{"type":"input","data":..}` / `{"type":"resize","cols":..,"rows":..}` in, terminal bytes out |
 | `POST /sim/devices/{name}/roce-qos` | load the reference lossless RoCE QoS template on a SONiC switch (simulator helper) |
 | `POST /sim/reachability` `{"source":"gpu01","destination":"10.200.0.11","protocol":"tcp\|udp\|icmp\|roce","port":22}` | forward and return trace with a reason, the switch ports it crosses, and RoCE checks |
 | `GET /sim/reachability/matrix?devices=gpu01,gpu02&protocol=roce` | all-pairs matrix (plus a `lossless` matrix for RoCE), ideal for isolation assertions in CI |
