@@ -20,6 +20,7 @@ export interface DeviceSpec {
   port?: number | null
   netconf_port?: number | null
   gnmi_port?: number | null
+  ssh_port?: number | null
   mgmt_ip?: string
   ui?: { x: number; y: number }
   // type specific
@@ -131,7 +132,9 @@ export interface DeviceStatus {
   credentials: { username: string; password: string } | null
   interfaces: IfStatus[]
   listening_port: number | null
-  listening: { http?: number; netconf?: number; gnmi?: number }
+  listening: { http?: number; netconf?: number; gnmi?: number; ssh?: number }
+  ssh_port: number | null
+  ssh: { username: string; password: string } | null
   listen_error: string | null
   netconf_port: number | null
   gnmi_port: number | null

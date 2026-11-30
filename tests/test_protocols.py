@@ -31,6 +31,7 @@ def live():
         d["port"] = None
         d.pop("gnmi_port", None)
         d.pop("netconf_port", None)
+        d.pop("ssh_port", None)
         if d["name"] == "fw1":
             d["netconf_port"] = ports["netconf"]
         if d["name"] == "leaf1":

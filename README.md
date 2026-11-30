@@ -34,13 +34,16 @@ Registry for `linux/amd64` and `linux/arm64`:
 
 ```bash
 docker login ghcr.io            # the package is private while the repo is private (use a PAT with read:packages)
-PORTS="-p 8080:8080 -p 9001-9300:9001-9300 -p 8300-8399:8300-8399 -p 50050-50199:50050-50199"
+PORTS="-p 8080:8080 -p 9001-9300:9001-9300 -p 8300-8399:8300-8399 -p 50050-50199:50050-50199 -p 2200-2399:2200-2399"
 docker run --rm $PORTS ghcr.io/ams0/fabric-sim:latest
 # your own topology:
 docker run --rm $PORTS -v $PWD/pod.yaml:/app/pod.yaml ghcr.io/ams0/fabric-sim:latest serve pod.yaml --host 0.0.0.0
 ```
 
 Tags: `latest` (default branch), `sha-<short>`, and `X.Y.Z` / `X.Y` for `vX.Y.Z` git tags.
+On Docker Desktop for Mac, publish only the ports your topology uses, as each published port
+costs startup time. For the default topology:
+`-p 8080:8080 -p 9001-9003:9001-9003 -p 9100:9100 -p 9201-9204:9201-9204 -p 8300:8300 -p 50051-50053:50051-50053 -p 2201-2230:2201-2230`.
 To build it locally, run `docker build -t fabric-sim .`.
 
 ### CI
@@ -78,7 +81,13 @@ Actions → Release → Run workflow.
 
 ## Web UI
 
-`http://127.0.0.1:8080/ui/` is a React control panel. Everything it does goes through the `/sim` API.
+`http://127.0.0.1:8080/ui/` is a React control panel, laid out as:
+* a sidebar for navigation
+* a header showing sync state and the Apply button
+* a canvas with a floating toolbar
+* an inspector with Settings, Live and Cables tabs
+
+Everything it does goes through the `/sim` API.
 
 * **Topology designer:**
   * Add SONiC switches, SRX firewalls, GPU nodes and hosts, and set each one's hardware SKU or
@@ -88,7 +97,7 @@ Actions → Release → Run workflow.
     you can change the ports in the inspector.
   * Rename and delete devices, auto-layout, undo and redo, and import or export YAML.
 * **Generate pod:** builds a leaf/spine Clos from counts (spines, leaves, GPU nodes per leaf,
-  firewalls, border leaves) and SKUs. Options add dual-homed nodes on MCLAG leaf pairs, a
+  firewalls, border leaves) and SKUs. Every generated device gets an `ssh_port`, starting at 2201. Options add dual-homed nodes on MCLAG leaf pairs, a
   rail-optimised backend fabric, and the lossless RoCE QoS template. The same generator is on the
   CLI: `fabric-sim generate --leaves 8 --gpus-per-leaf 16 --dual-homed > pod.yaml`.
 * **Apply** hot-swaps the running topology:
@@ -103,7 +112,8 @@ Actions → Release → Run workflow.
   * NETCONF/gNMI endpoints
   * failure injection (unplug a cable, power-cycle a GPU node)
   * an "apply RoCE QoS template" button and each device's running config
-* **Devices:** HTTP, NETCONF and gNMI endpoints, logins and API docs for every device.
+* **Devices:** searchable and filterable, with copy-ready `ssh` commands, HTTP/NETCONF/gNMI
+  endpoints, logins and API docs for every device.
 * **Reachability:** a colour-coded all-pairs matrix for ICMP, TCP/UDP with a port, or **RoCEv2**.
   In RoCE mode, ✓ means lossless end to end and ! means reachable but lossy. Click a cell to see
   the hop-by-hop trace, the switch ports it crosses, and any RoCE QoS problems found.
@@ -184,6 +194,30 @@ with gNMIclient(target=("127.0.0.1", 50052), username="admin", password="YourPaS
 
 The gNMI schema is the official `openconfig/gnmi` proto, loaded into a private protobuf
 descriptor pool so it never clashes with client libraries in the same process.
+
+### SSH: a CLI on every device (`ssh_port`)
+Every device runs an SSH server on the simulator host, each on its own port ("same IP,
+different port"). The CLI imitates the real device and acts on the same state as the APIs, so
+changes made over SSH show up in RESTCONF, gNMI, the UI and the fabric engine, and the other
+way round.
+
+```bash
+ssh -p 2202 admin@localhost     # SONiC leaf1     password YourPaSsWoRd
+ssh -p 2210 root@localhost      # SRX fw1         password Juniper123
+ssh -p 2221 ubuntu@localhost    # GPU node gpu01  password ubuntu
+ssh -p 2221 ubuntu@localhost nvidia-smi          # one-shot command
+```
+
+| Device | Shell |
+|---|---|
+| SONiC | `show version`, `show interfaces status`, `show vlan brief`, `show ip interfaces`, `show interfaces portchannel`, `show mclag brief`, `show lldp table`, `show ip route [vrf X]`, `show qos interface`, `show runningconfiguration all`; `config vlan add/del`, `config vlan member add -u`, `config interface ip add/remove`, `config interface startup/shutdown/mtu/vrf bind`, `config vrf`, `config portchannel [member] add/del` (validated like the APIs) |
+| Junos | operational `show version/interfaces terse/security zones/security policies/route/lldp neighbors/system commit/configuration`; `configure [exclusive]`, `set`/`delete`, `edit`/`up`/`top`, `show [| compare | display set]`, `commit [check] [comment ".."] [and-quit]`, `rollback n`, `run ...`; pipes `| match`, `| except`, `| count` |
+| Linux (GPU node, host) | `nvidia-smi [-L]` / `rocm-smi`, `ip [-br] addr/link/route`, `ip addr add/del/flush`, `ip route add default via`, VLAN sub-interfaces, bonds (`ip link add bond0 type bond mode 802.3ad`, `ip link set eth0 master bond0`, `/proc/net/bonding/bond0`), `mlnx_qos --trust dscp --pfc 0,0,0,1,0,0,0,0`, ECN via `/sys/class/net/*/ecn`, `ping`, `traceroute`, `lldpctl`, `ibv_devices`, `lscpu`, `free` |
+
+Logins default to the device's API credentials. GPU nodes and hosts use their OS account
+(`ubuntu`/`ubuntu`). Override this per device with `ssh: {username, password}`. Interactive
+sessions have line editing and history. A powered-off GPU node refuses the connection with a
+reason, the way a real host would stop answering. Only password authentication is supported.
 
 ### SRX: Junos REST API (`root` / `Juniper123`)
 `GET|POST /rpc/<rpc>[@attr=value...][?param=value]`, with a candidate/committed split, lock,
@@ -305,7 +339,8 @@ Sources and destinations can be `device`, `device:nic` or an IP address.
 
 ## Writing topologies
 See `topologies/default.yaml`. Device fields are `name`, `type` (`sonic|srx|gpu_node|host`),
-`port`, `mgmt_ip` and `auth: {username, password, enabled}`. Each type also has its own options:
+`port`, `ssh_port`, `mgmt_ip`, `auth: {username, password, enabled}` and
+`ssh: {username, password}`. Each type also has its own options:
 * **sonic:** `hwsku` (sets the port count and speed), `version`, `role`, `ports`, `asn`,
   `loopback`, `gnmi_port`, `config_db` (initial overlay)
 * **srx:** `model` (sets the interface list), `version`, `interfaces`, `netconf_port`,

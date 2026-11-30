@@ -101,6 +101,18 @@ jobs:
               assert r["notification"][0]["update"][0]["val"] == "UP", r
           print("netconf + gnmi OK")
           PY
+      - name: Device CLIs over SSH
+        run: |
+          python - <<'PY'
+          import asyncio, asyncssh
+          async def run(port, user, pw, cmd):
+              async with asyncssh.connect("127.0.0.1", port, username=user, password=pw, known_hosts=None) as c:
+                  return (await c.run(cmd, check=True)).stdout
+          assert "SONiC" in asyncio.run(run(2202, "admin", "YourPaSsWoRd", "show version"))
+          assert "Junos" in asyncio.run(run(2210, "root", "Juniper123", "show version"))
+          assert "GPU 7" in asyncio.run(run(2221, "ubuntu", "ubuntu", "nvidia-smi -L"))
+          print("ssh OK")
+          PY
       - name: Generate and hot-apply a large pod
         run: |
           fabric-sim generate --leaves 4 --gpus-per-leaf 8 --gpu-model B300 --nic-profile hgx-8rail-800g \

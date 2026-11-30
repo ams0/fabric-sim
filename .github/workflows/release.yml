@@ -114,13 +114,14 @@ jobs:
       - name: Smoke test container
         run: |
           docker run -d --name sim -p 8080:8080 -p 9001-9300:9001-9300 -p 8300-8399:8300-8399 \
-            -p 50050-50199:50050-50199 fabric-sim:release-test
+            -p 50050-50199:50050-50199 -p 2200-2240:2200-2240 fabric-sim:release-test
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/sim/status > /dev/null && break; sleep 1; done
           curl -sf http://127.0.0.1:8080/ui/ | grep -q "Fabric Sim Console"
           curl -sf -u root:0penBmc http://127.0.0.1:9201/redfish/v1/Systems/1 | grep -q PowerState
           docker exec sim python examples/tenant_isolation.py
           timeout 3 bash -c '</dev/tcp/127.0.0.1/8300'
           timeout 3 bash -c '</dev/tcp/127.0.0.1/50052'
+          timeout 3 bash -c '</dev/tcp/127.0.0.1/2221'
           docker rm -f sim
 
       - name: Log in to GHCR

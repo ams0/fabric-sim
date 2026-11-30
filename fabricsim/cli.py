@@ -32,10 +32,10 @@ async def _serve(sim: Simulator, host: str, port: int, device_ports: bool, log_l
     for name, d in sim.devices.items():
         ls = listening.get(name, {})
         parts = [f"http :{ls['http']}" if "http" in ls else "", f"netconf/ssh :{ls['netconf']}" if "netconf" in ls else "",
-                 f"gnmi :{ls['gnmi']}" if "gnmi" in ls else ""]
+                 f"gnmi :{ls['gnmi']}" if "gnmi" in ls else "", f"ssh :{ls['ssh']}" if "ssh" in ls else ""]
         own = "  ".join(p for p in parts if p) or "-"
         err = f"  ! {rt.port_errors[name]}" if name in rt.port_errors else ""
-        print(f"  {name:12} {d.type:9} {own:44} mounted: /devices/{name}{err}", file=sys.stderr)
+        print(f"  {name:12} {d.type:9} {own:54} /devices/{name}{err}", file=sys.stderr)
     try:
         await control.serve()
     finally:

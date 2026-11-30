@@ -8,6 +8,10 @@ import { DeviceInspector, EmptyInspector, LinkInspector } from './components/Ins
 import { GeneratorDialog, Modal } from './components/Dialogs'
 import { ReachabilityView } from './components/ReachabilityView'
 import { DevicesView } from './components/DevicesView'
+import {
+  BookOpen, CircleCheck, CircleDot, Cpu, Download, Globe, LayoutGrid, Network, Redo2, Rocket, RotateCcw, Route, Server,
+  Shield, Sparkles, Tags, TriangleAlert, Undo2, Upload, Waypoints,
+} from 'lucide-react'
 import { autoLayout, invalidLinks, linkEnds, needsLayout, newDevice, nicName, removeDevices, renameDevice, splitEnd } from './topology'
 
 type Tab = 'design' | 'devices' | 'reach'
@@ -198,6 +202,7 @@ export default function App() {
   if (!draft) {
     return (
       <div className="loading">
+        <span className="logo-mark big" aria-hidden><Waypoints size={28} /></span>
         <h1>fabric-sim</h1>
         <p>{connected ? 'Loading topology…' : 'Cannot reach the simulator API. Is `fabric-sim serve` running?'}</p>
       </div>
@@ -241,73 +246,69 @@ export default function App() {
     setTab('design')
   }
 
+  const counts = {
+    devices: draft.devices.length,
+    cables: draft.links.length,
+    gpus: draft.devices.filter((d) => d.type === 'gpu_node').reduce((a, d) => a + Number(d.gpus ?? 8), 0),
+  }
+  const NAV: [Tab, string, typeof Network][] = [['design', 'Topology', Network], ['devices', 'Devices', Server],
+    ['reach', 'Reachability', Route]]
+
   return (
-    <div className="app">
-      <header className="topbar">
-        <div className="brand">
-          <span className="logo-mark" aria-hidden>
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-              <circle cx="12" cy="4" r="2" /><circle cx="5" cy="13" r="2" /><circle cx="19" cy="13" r="2" />
-              <circle cx="5" cy="21" r="1.5" /><circle cx="19" cy="21" r="1.5" />
-              <path d="M11 5.7 6 11.3M13 5.7l5 5.6M5 15v4.5M19 15v4.5M7 13h10" />
-            </svg>
-          </span>
+    <div className="shell">
+      <aside className="nav">
+        <div className="nav-brand">
+          <span className="logo-mark" aria-hidden><Waypoints size={20} /></span>
           <div>
             <div className="brand-name">fabric-sim</div>
-            <input className="topo-name" value={draft.name} aria-label="Topology name"
-                   onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+            <div className="brand-sub">GPU fabric simulator</div>
           </div>
         </div>
-        <nav className="tabs">
-          {([['design', 'Topology'], ['devices', 'Devices'], ['reach', 'Reachability']] as const).map(([k, l]) => (
-            <button key={k} className={tab === k ? 'active' : ''} onClick={() => setTab(k)}>{l}</button>
+        <nav className="nav-items">
+          {NAV.map(([k, label, Icon]) => (
+            <button key={k} className={`nav-item ${tab === k ? 'active' : ''}`} onClick={() => setTab(k)}>
+              <Icon size={18} /> <span>{label}</span>
+            </button>
           ))}
         </nav>
-        <div className="actions">
-          <span className={`conn ${connected ? 'ok' : 'error'}`}>{connected ? `live · gen ${status?.generation ?? '–'}` : 'disconnected'}</span>
-          {dirty ? <span className="pill warn">Unapplied changes</span> : <span className="pill">In sync</span>}
-          <label className="check small" title="Keep device configuration (VLANs, firewall config, host IPs) for devices that still exist">
-            <input type="checkbox" checked={preserve} onChange={(e) => setPreserve(e.target.checked)} /> keep device config
-          </label>
-          <button className="btn" onClick={revert} disabled={!dirty}>Revert</button>
-          <button className="btn primary" onClick={applyDraft} disabled={busy || !dirty}>{busy ? 'Applying…' : 'Apply'}</button>
+        <div className="nav-foot">
+          <div className={`conn-card ${connected ? 'ok' : 'error'}`}>
+            <span className="pulse" />
+            <div>
+              <div className="conn-title">{connected ? 'Simulator live' : 'Disconnected'}</div>
+              <div className="conn-sub">{connected ? `generation ${status?.generation ?? '–'} · ${status?.devices.length ?? 0} devices` : 'is fabric-sim serve running?'}</div>
+            </div>
+          </div>
+          <a className="nav-link" href="/docs" target="_blank" rel="noreferrer"><BookOpen size={15} /> API docs</a>
         </div>
-      </header>
+      </aside>
 
-      {tab === 'design' && (
-        <div className="design">
-          <div className="toolbar">
-            <button className="btn small" onClick={() => setShowGen(true)} disabled={!catalog}>Generate pod…</button>
-            <span className="sep" />
-            {(['sonic', 'srx', 'gpu_node', 'host'] as const).map((t) => (
-              <button key={t} className="btn small ghost" onClick={() => addDevice(t)}>
-                + {t === 'sonic' ? 'Switch' : t === 'srx' ? 'Firewall' : t === 'gpu_node' ? 'GPU node' : 'Host'}
-              </button>
-            ))}
-            <span className="sep" />
-            <button className="btn small ghost" onClick={() => { setDraft(autoLayout(draft)); refit() }}>Auto-layout</button>
-            <button className="btn small ghost" onClick={undo} disabled={!past.length} title="Ctrl+Z">Undo</button>
-            <button className="btn small ghost" onClick={redo} disabled={!future.length} title="Ctrl+Shift+Z">Redo</button>
-            <label className="check small"><input type="checkbox" checked={showPortLabels} onChange={(e) => setShowPortLabels(e.target.checked)} /> port labels</label>
-            <span className="grow" />
-            <button className="btn small ghost" onClick={() => fileRef.current?.click()}>Import YAML</button>
-            <button className="btn small ghost" onClick={exportYaml}>Export YAML</button>
-            <input ref={fileRef} type="file" accept=".yaml,.yml" hidden
-                   onChange={(e) => { const f = e.target.files?.[0]; if (f) void importYaml(f); e.target.value = '' }} />
-            <button className="btn small ghost" title="Wipe all device configuration back to factory/topology defaults"
-                    onClick={async () => { if (confirm('Reset all device configuration to defaults?')) { await api.reset(); toast('Device state reset') } }}>
-              Factory reset devices
+      <main className="main">
+        <header className="header">
+          <div className="title-block">
+            <input className="topo-name" value={draft.name} aria-label="Topology name"
+                   onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+            <div className="title-meta">
+              <span>{counts.devices} devices</span><span>{counts.cables} cables</span><span>{counts.gpus} GPUs</span>
+            </div>
+          </div>
+          <div className="header-actions">
+            {dirty
+              ? <span className="status-pill warn"><CircleDot size={14} /> Unapplied changes</span>
+              : <span className="status-pill ok"><CircleCheck size={14} /> In sync</span>}
+            <label className="switch" title="Keep device configuration (VLANs, firewall config, host IPs) for devices that still exist">
+              <input type="checkbox" checked={preserve} onChange={(e) => setPreserve(e.target.checked)} />
+              <span className="track"><span className="thumb" /></span> Keep device config
+            </label>
+            <button className="btn ghost" onClick={revert} disabled={!dirty}><Undo2 size={15} /> Revert</button>
+            <button className="btn primary" onClick={applyDraft} disabled={busy || !dirty}>
+              <Rocket size={15} /> {busy ? 'Applying…' : 'Apply'}
             </button>
           </div>
-          {invalid.size > 0 && (
-            <div className="banner error inline">
-              {invalid.size} cable(s) point at interfaces that no longer exist, for example after a SKU or model change.
-              <button className="btn small" onClick={() => setDraft({ ...draft, links: draft.links.filter((_, i) => !invalid.has(i)) })}>
-                Remove them
-              </button>
-            </div>
-          )}
-          <div className="design-body">
+        </header>
+
+        {tab === 'design' && (
+          <div className="workspace">
             <div className="canvas">
               <ReactFlowProvider>
                 <TopologyCanvas
@@ -316,13 +317,52 @@ export default function App() {
                   fitKey={fitKey}
                 />
               </ReactFlowProvider>
+              <div className="float-toolbar" role="toolbar" aria-label="Topology tools">
+                <div className="tb-group">
+                  <button className="tb-btn accent" data-tip="Generate a leaf/spine pod" onClick={() => setShowGen(true)} disabled={!catalog}>
+                    <Sparkles size={17} /><span>Generate</span>
+                  </button>
+                </div>
+                <div className="tb-group">
+                  <button className="tb-btn" data-tip="Add SONiC switch" onClick={() => addDevice('sonic')}><Network size={17} /></button>
+                  <button className="tb-btn" data-tip="Add SRX firewall" onClick={() => addDevice('srx')}><Shield size={17} /></button>
+                  <button className="tb-btn" data-tip="Add GPU node" onClick={() => addDevice('gpu_node')}><Cpu size={17} /></button>
+                  <button className="tb-btn" data-tip="Add host" onClick={() => addDevice('host')}><Globe size={17} /></button>
+                </div>
+                <div className="tb-group">
+                  <button className="tb-btn" data-tip="Auto-layout" onClick={() => { setDraft(autoLayout(draft)); refit() }}><LayoutGrid size={17} /></button>
+                  <button className="tb-btn" data-tip="Undo (Ctrl+Z)" onClick={undo} disabled={!past.length}><Undo2 size={17} /></button>
+                  <button className="tb-btn" data-tip="Redo (Ctrl+Shift+Z)" onClick={redo} disabled={!future.length}><Redo2 size={17} /></button>
+                  <button className={`tb-btn ${showPortLabels ? 'on' : ''}`} data-tip="Port labels" aria-pressed={showPortLabels}
+                          onClick={() => setShowPortLabels((v) => !v)}><Tags size={17} /></button>
+                </div>
+                <div className="tb-group">
+                  <button className="tb-btn" data-tip="Import YAML" onClick={() => fileRef.current?.click()}><Upload size={17} /></button>
+                  <button className="tb-btn" data-tip="Export YAML" onClick={exportYaml}><Download size={17} /></button>
+                  <button className="tb-btn danger" data-tip="Factory reset all device config"
+                          onClick={async () => { if (confirm('Reset all device configuration to defaults?')) { await api.reset(); toast('Device state reset') } }}>
+                    <RotateCcw size={17} />
+                  </button>
+                </div>
+                <input ref={fileRef} type="file" accept=".yaml,.yml" hidden
+                       onChange={(e) => { const f = e.target.files?.[0]; if (f) void importYaml(f); e.target.value = '' }} />
+              </div>
+              {invalid.size > 0 && (
+                <div className="float-banner">
+                  <TriangleAlert size={16} />
+                  {invalid.size} cable(s) point at interfaces that no longer exist.
+                  <button className="btn small" onClick={() => setDraft({ ...draft, links: draft.links.filter((_, i) => !invalid.has(i)) })}>
+                    Remove them
+                  </button>
+                </div>
+              )}
               <div className="legend">
-                <span><i className="lg up" />link up</span>
+                <span><i className="lg up" />up</span>
                 <span><i className="lg oper-down" />oper down</span>
                 <span><i className="lg down" />unplugged</span>
-                <span><i className="lg lag" />LAG bundled</span>
+                <span><i className="lg lag" />LAG</span>
                 <span><i className="lg lag-standby" />LAG standby</span>
-                <span><i className="lg draft" />not applied</span>
+                <span><i className="lg draft" />draft</span>
               </div>
             </div>
             <aside className="side">
@@ -337,6 +377,8 @@ export default function App() {
                   onRoceQos={async () => { try { const r = await api.roceQos(selDevice.name); toast(`RoCE QoS template applied to ${r.ports.length} ports on ${selDevice.name}`); setStatus(await api.status()) } catch (e) { onError((e as Error).message) } }}
                   onShowConfig={async () => { try { setConfigView({ name: selDevice.name, data: await api.deviceConfig(selDevice.name) }) } catch (e) { onError((e as Error).message) } }}
                   onSelectLink={(i) => setSelection({ kind: 'link', index: i })}
+                  onClose={() => setSelection(null)}
+                  toast={toast}
                 />
               ) : selLinkIdx !== undefined ? (
                 <LinkInspector
@@ -344,19 +386,20 @@ export default function App() {
                   onChange={(ends) => setDraft({ ...draft, links: draft.links.map((l, i) => (i === selLinkIdx ? ends : l)) })}
                   onDelete={() => { setDraft({ ...draft, links: draft.links.filter((_, i) => i !== selLinkIdx) }); setSelection(null) }}
                   onToggle={async (up) => { if (liveLink) { await api.setLink(liveLink.id, up); setStatus(await api.status()) } }}
+                  onClose={() => setSelection(null)}
                 />
               ) : (
                 <EmptyInspector draft={draft} onAdd={addDevice} />
               )}
             </aside>
           </div>
-        </div>
-      )}
+        )}
 
-      {tab === 'devices' && (
-        <DevicesView status={status} onOpen={(n) => { setSelection({ kind: 'device', name: n }); setTab('design') }} />
-      )}
-      {tab === 'reach' && <ReachabilityView generation={status?.generation ?? 0} onError={onError} />}
+        {tab === 'devices' && (
+          <DevicesView status={status} toast={toast} onOpen={(n) => { setSelection({ kind: 'device', name: n }); setTab('design') }} />
+        )}
+        {tab === 'reach' && <ReachabilityView generation={status?.generation ?? 0} onError={onError} />}
+      </main>
 
       {showGen && catalog && (
         <GeneratorDialog
@@ -373,7 +416,7 @@ export default function App() {
         />
       )}
       {configView && (
-        <Modal title={`${configView.name}: running configuration`} onClose={() => setConfigView(null)} wide>
+        <Modal title={`${configView.name} · running configuration`} onClose={() => setConfigView(null)} wide>
           <pre className="config">
             {configView.data.format === 'junos-set'
               ? String(configView.data.committed)
@@ -389,7 +432,10 @@ export default function App() {
       )}
       <div className="toasts" role="status">
         {toasts.map((t) => (
-          <div key={t.id} className={`toast ${t.kind}`}>{t.msg}</div>
+          <div key={t.id} className={`toast ${t.kind}`}>
+            {t.kind === 'ok' ? <CircleCheck size={16} /> : <TriangleAlert size={16} />}
+            <span>{t.msg}</span>
+          </div>
         ))}
       </div>
     </div>

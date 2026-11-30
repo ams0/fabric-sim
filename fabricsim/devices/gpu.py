@@ -62,6 +62,8 @@ class EndpointDevice(Device):
     """A device with host NICs that hold IP configuration."""
 
     type = "host"
+    default_ssh_username = "ubuntu"
+    default_ssh_password = "ubuntu"
 
     def reset(self) -> None:
         nic_specs = self.spec.get("nics")

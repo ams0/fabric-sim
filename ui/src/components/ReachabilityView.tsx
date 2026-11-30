@@ -48,8 +48,29 @@ export function ReachabilityView({ generation, onError }: { generation: number; 
 
   const eps = (matrix?.endpoints ?? []).filter((e) => !filter || e.id.includes(filter))
   const isRoce = protocol === 'roce'
+  const ids = new Set(eps.map((e) => e.id))
+  let reach = 0, blocked = 0, lossless = 0
+  for (const [a, row] of Object.entries(matrix?.matrix ?? {})) {
+    if (!ids.has(a)) continue
+    for (const [b, v] of Object.entries(row)) {
+      if (!ids.has(b)) continue
+      if (v) { reach++; if (matrix?.lossless?.[a]?.[b]) lossless++ } else blocked++
+    }
+  }
   return (
     <div className="reach">
+      <div className="page-head reach-head">
+        <div>
+          <h1>Reachability</h1>
+          <p className="muted">Computed from the running device configuration, both directions, including firewall policy and ACLs.</p>
+        </div>
+        <div className="stats">
+          <div className="stat"><b>{eps.length}</b><span>endpoints</span></div>
+          <div className="stat ok"><b>{reach}</b><span>reachable pairs</span></div>
+          <div className="stat"><b>{blocked}</b><span>blocked pairs</span></div>
+          {isRoce && <div className={`stat ${lossless === reach ? 'ok' : 'warn'}`}><b>{reach ? Math.round((lossless / reach) * 100) : 0}%</b><span>lossless</span></div>}
+        </div>
+      </div>
       <div className="reach-bar">
         <label className="field inline">
           <span className="field-label">Protocol</span>
@@ -68,9 +89,8 @@ export function ReachabilityView({ generation, onError }: { generation: number; 
           <input value={filter} placeholder="e.g. rdma0" onChange={(e) => setFilter(e.target.value)} />
         </label>
         <button className="btn primary" onClick={refresh} disabled={loading}>{loading ? 'Computing…' : 'Recompute'}</button>
-        <span className="muted">
-          This is computed from the running device config. Click a cell to see its path.
-          {isRoce && ' ✓ means lossless end to end; ! means reachable but lossy (PFC, buffers or NIC QoS missing somewhere on the path).'}
+        <span className="muted small">
+          Click a cell to trace it.{isRoce && ' ✓ lossless end to end · ! reachable but lossy.'}
         </span>
       </div>
 

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { Activity, Cable, Copy, Trash2, X } from 'lucide-react'
 import type { Catalog, DeviceSpec, DeviceStatus, LinkStatus, NicRole, NicSpec, TopologySpec } from '../types'
 import { DeviceIcon } from './DeviceNode'
 import { freePorts, interfacesFor, linkEnds, nicSpeedGbps, splitEnd, TYPE_LABEL } from '../topology'
@@ -49,6 +50,22 @@ interface DeviceProps {
   onShowConfig: () => void
   onRoceQos: () => void
   onSelectLink: (i: number) => void
+  onClose: () => void
+  toast: (msg: string) => void
+}
+
+type InspTab = 'settings' | 'live' | 'cables'
+
+export function CopyCmd({ cmd, toast }: { cmd: string; toast?: (m: string) => void }) {
+  return (
+    <div className="copy-cmd">
+      <code>{cmd}</code>
+      <button className="icon-btn sm" title="Copy" aria-label={`Copy ${cmd}`}
+              onClick={() => { void navigator.clipboard?.writeText(cmd); toast?.('Copied to clipboard') }}>
+        <Copy size={14} />
+      </button>
+    </div>
+  )
 }
 
 export function DeviceInspector(p: DeviceProps) {
@@ -59,6 +76,7 @@ export function DeviceInspector(p: DeviceProps) {
     setNameFor(d.name)
     setNameDraft(d.name)
   }
+  const [tab, setTab] = useState<InspTab>('settings')
   const set = (patch: Partial<DeviceSpec>) => onChange({ ...d, ...patch })
   const cat = catalog?.types
   const commitName = () => {
@@ -86,12 +104,19 @@ export function DeviceInspector(p: DeviceProps) {
         <span className={`insp-icon t-${d.type}`}>
           <DeviceIcon type={d.type} size={20} />
         </span>
-        <div>
+        <div className="insp-title">
           <h2>{d.name}</h2>
-          <div className="muted">{TYPE_LABEL[d.type]}</div>
+          <div className="muted">{TYPE_LABEL[d.type]}{live ? ' · running' : ' · draft'}</div>
         </div>
+        <button className="icon-btn" title="Close" aria-label="Close inspector" onClick={p.onClose}><X size={16} /></button>
+      </div>
+      <div className="seg" role="tablist">
+        {([['settings', 'Settings'], ['live', 'Live'], ['cables', `Cables · ${cabled.length}`]] as [InspTab, string][]).map(([k, l]) => (
+          <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>
+        ))}
       </div>
 
+      {tab === 'settings' && (<>
       <section>
         <h3>Identity</h3>
         <Field label="Name" hint="Renaming updates its cables">
@@ -114,6 +139,9 @@ export function DeviceInspector(p: DeviceProps) {
           )}
         </div>
         <div className="row2">
+          <Field label="SSH port" hint={d.type === 'sonic' ? 'SONiC CLI' : d.type === 'srx' ? 'Junos CLI' : 'Linux shell'}>
+            <Text type="number" value={d.ssh_port} onChange={(v) => set({ ssh_port: num(v) ?? null })} placeholder="none" />
+          </Field>
           <Field label="Mgmt IP">
             <Text value={d.mgmt_ip} onChange={(v) => set({ mgmt_ip: v || undefined })} placeholder="192.168.0.x" />
           </Field>
@@ -261,6 +289,9 @@ export function DeviceInspector(p: DeviceProps) {
         </div>
       </section>
 
+      </>)}
+
+      {tab === 'cables' && (
       <section>
         <h3>
           Cables <span className="muted">({cabled.length} of {ifaces.length} interfaces)</span>
@@ -277,8 +308,15 @@ export function DeviceInspector(p: DeviceProps) {
           ))}
         </ul>
       </section>
+      )}
 
-      {live && (
+      {tab === 'live' && !live && (
+        <div className="empty-state">
+          <Activity size={22} />
+          <p>{draft.devices.some((x) => x.name === d.name) ? 'Apply the topology to see live state, endpoints and LAG status for this device.' : ''}</p>
+        </div>
+      )}
+      {tab === 'live' && live && (
         <section className="live">
           <h3>Running device</h3>
           <dl>
@@ -290,6 +328,12 @@ export function DeviceInspector(p: DeviceProps) {
                 <span className="muted">{live.listen_error ?? 'none'}</span>
               )}
             </dd>
+            {live.listening?.ssh && (
+              <>
+                <dt>SSH</dt>
+                <dd><CopyCmd cmd={`ssh -p ${live.listening.ssh} ${live.ssh?.username ?? "admin"}@${host}`} toast={p.toast} /></dd>
+              </>
+            )}
             {live.listening?.netconf && (
               <>
                 <dt>NETCONF</dt>
@@ -370,9 +414,9 @@ export function DeviceInspector(p: DeviceProps) {
         </section>
       )}
 
-      <section>
-        <button className="btn danger" onClick={p.onDelete}>Delete device</button>
-      </section>
+      <div className="insp-foot">
+        <button className="btn danger ghost" onClick={p.onDelete}><Trash2 size={15} /> Delete device</button>
+      </div>
     </div>
   )
 }
@@ -386,6 +430,7 @@ interface LinkProps {
   onChange: (ends: [string, string]) => void
   onDelete: () => void
   onToggle: (up: boolean) => void
+  onClose: () => void
 }
 
 function NicEditor({ device: d, catalog, onChange }: {
@@ -469,15 +514,12 @@ export function LinkInspector(p: LinkProps) {
   return (
     <div className="inspector">
       <div className="insp-head">
-        <span className="insp-icon t-link">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden>
-            <path d="M9 15 15 9M7.5 11.5 5 14a3.5 3.5 0 0 0 5 5l2.5-2.5M16.5 12.5 19 10a3.5 3.5 0 0 0-5-5l-2.5 2.5" />
-          </svg>
-        </span>
-        <div>
+        <span className="insp-icon t-link"><Cable size={20} /></span>
+        <div className="insp-title">
           <h2>Cable</h2>
           <div className="muted">{live ? `${live.id} · ${live.up ? 'up' : 'down'}` : 'not applied yet'}</div>
         </div>
+        <button className="icon-btn" title="Close" aria-label="Close inspector" onClick={p.onClose}><X size={16} /></button>
       </div>
       {p.invalid && <div className="banner error">This cable references a missing or duplicate interface.</div>}
       {[0, 1].map((side) => (
@@ -494,9 +536,9 @@ export function LinkInspector(p: LinkProps) {
           <button className="btn" onClick={() => p.onToggle(!live.up)}>{live.up ? 'Unplug cable (link down)' : 'Plug back in (link up)'}</button>
         </section>
       )}
-      <section>
-        <button className="btn danger" onClick={p.onDelete}>Delete cable</button>
-      </section>
+      <div className="insp-foot">
+        <button className="btn danger ghost" onClick={p.onDelete}><Trash2 size={15} /> Delete cable</button>
+      </div>
     </div>
   )
 }

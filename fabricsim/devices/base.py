@@ -25,6 +25,9 @@ class Device:
     type: str = "device"
     default_username = "admin"
     default_password = "admin"
+    # SSH login (defaults to the API credentials; servers use their OS account)
+    default_ssh_username: str | None = None
+    default_ssh_password: str | None = None
 
     def __init__(self, sim: "Simulator", spec: dict[str, Any]):
         self.sim = sim
@@ -33,11 +36,15 @@ class Device:
         self.port: int | None = spec.get("port")
         self.netconf_port: int | None = spec.get("netconf_port")
         self.gnmi_port: int | None = spec.get("gnmi_port")
+        self.ssh_port: int | None = spec.get("ssh_port")
         auth = spec.get("auth", {}) or {}
         self.auth_enabled: bool = auth.get("enabled", True)
         self.username: str = auth.get("username", self.default_username)
         self.password: str = auth.get("password", self.default_password)
         self.mgmt_ip: str | None = spec.get("mgmt_ip")
+        ssh = spec.get("ssh", {}) or {}
+        self.ssh_username: str = ssh.get("username", self.default_ssh_username or self.username)
+        self.ssh_password: str = ssh.get("password", self.default_ssh_password or self.password)
         self.serial = serial_for(self.name, prefix=self.type[:3].upper())
         self.chassis_mac = mac_for(self.name, "chassis")
         self.reset()
@@ -101,6 +108,8 @@ class Device:
             "port": self.port,
             "netconf_port": self.netconf_port,
             "gnmi_port": self.gnmi_port,
+            "ssh_port": self.ssh_port,
+            "ssh": {"username": self.ssh_username, "password": self.ssh_password} if self.ssh_port else None,
             "mgmt_ip": self.mgmt_ip,
             "serial": self.serial,
             "interfaces": self.interfaces(),

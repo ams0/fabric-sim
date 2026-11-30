@@ -33,6 +33,7 @@ def generate(
     base_port: int = 9000,
     base_gnmi_port: int = 50050,
     base_netconf_port: int = 8300,
+    base_ssh_port: int = 2200,
     **aliases: Any,
 ) -> dict[str, Any]:
     """Build a Clos topology.
@@ -49,7 +50,8 @@ def generate(
     * ``backend_fabric`` adds rail-optimised backend switches: backend NIC i of
       every node goes to rail switch i. ``roce_qos`` pre-loads the lossless
       RoCE QoS template on rail switches and enables PFC/ECN on backend NICs.
-    * SONiC switches get a ``gnmi_port``, SRX firewalls a ``netconf_port``.
+    * SONiC switches get a ``gnmi_port``, SRX firewalls a ``netconf_port``, and
+      every device an ``ssh_port`` for its CLI.
     """
     if "nic_profile" in aliases:
         nic_profile_name = aliases.pop("nic_profile")
@@ -89,7 +91,7 @@ def generate(
 
     devices: list[dict[str, Any]] = []
     links: list[list[str]] = []
-    counters = {"http": base_port, "gnmi": base_gnmi_port, "netconf": base_netconf_port}
+    counters = {"http": base_port, "gnmi": base_gnmi_port, "netconf": base_netconf_port, "ssh": base_ssh_port}
 
     def nxt(kind: str) -> int:
         counters[kind] += 1
@@ -181,4 +183,6 @@ def generate(
                 devices.append(rail)
                 for pi, gname in enumerate(rgroup):
                     links.append([f"{gname}:{nic['name']}", f"{rname}:{used[pi]}"])
+    for d in devices:  # every device gets a CLI over SSH, same host, one port each
+        d["ssh_port"] = nxt("ssh")
     return {"name": name, "devices": devices, "links": links}

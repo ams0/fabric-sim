@@ -51,7 +51,8 @@ class Runtime:
         seen: dict[int, str] = {}
         for d in new.devices.values():
             for label, port in (("port", d.port), ("netconf_port", getattr(d, "netconf_port", None)),
-                                ("gnmi_port", getattr(d, "gnmi_port", None))):
+                                ("gnmi_port", getattr(d, "gnmi_port", None)),
+                                ("ssh_port", getattr(d, "ssh_port", None))):
                 if port is None:
                     continue
                 port = int(port)
@@ -119,6 +120,8 @@ class Runtime:
                 want[("netconf", int(d.netconf_port))] = n
             if getattr(d, "gnmi_port", None) and d.type == "sonic":
                 want[("gnmi", int(d.gnmi_port))] = n
+            if getattr(d, "ssh_port", None):
+                want[("ssh", int(d.ssh_port))] = n
         return want
 
     async def sync_servers(self) -> None:
@@ -148,6 +151,9 @@ class Runtime:
                     elif kind == "gnmi":
                         from .gnmi_server import start_gnmi
                         self._listeners[key] = (name, await start_gnmi(self, name, self.host, port), None)
+                    elif kind == "ssh":
+                        from .ssh_server import start_ssh
+                        self._listeners[key] = (name, await start_ssh(self, name, self.host, port), None)
                 except (OSError, RuntimeError) as e:
                     msg = getattr(e, "strerror", None) or str(e)
                     prev = self.port_errors.get(name)
@@ -161,7 +167,7 @@ class Runtime:
             if kind == "http":
                 server.should_exit = True
                 await asyncio.wait_for(task, 5)
-            elif kind == "netconf":
+            elif kind in ("netconf", "ssh"):
                 server.close()
                 await server.wait_closed()
             elif kind == "gnmi":

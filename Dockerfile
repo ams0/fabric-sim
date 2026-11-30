@@ -1,7 +1,8 @@
 ARG NODE_IMAGE=node:22-slim
 ARG PYTHON_IMAGE=python:3.12-slim
 
-FROM ${NODE_IMAGE} AS ui
+# The UI bundle is architecture independent: build it once, natively, on the build host.
+FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS ui
 WORKDIR /src/ui
 COPY ui/package.json ui/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -22,8 +23,8 @@ COPY topologies ./topologies
 COPY examples ./examples
 USER sim
 # 8080 = UI + control API; 9001-9300 = per-device HTTP APIs; 8300-8399 = SRX NETCONF/SSH;
-# 50050-50199 = SONiC gNMI (as set in the topology)
-EXPOSE 8080 9001-9300 8300-8399 50050-50199
+# 50050-50199 = SONiC gNMI; 2200-2399 = device CLIs over SSH (as set in the topology)
+EXPOSE 8080 9001-9300 8300-8399 50050-50199 2200-2399
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/sim/status', timeout=2)"
 ENTRYPOINT ["fabric-sim"]
