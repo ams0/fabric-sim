@@ -84,7 +84,8 @@ class SrxFirewall(Device):
     def reset(self) -> None:
         self.model = self.spec.get("model", "SRX4600")
         self.version = self.spec.get("version", "23.4R1.10")
-        self.phys_interfaces = list(self.spec.get("interfaces") or [f"xe-0/0/{i}" for i in range(8)])
+        from ..catalog import SRX_MODELS
+        self.phys_interfaces = list(self.spec.get("interfaces") or SRX_MODELS.get(self.model, SRX_MODELS["SRX4600"]))
         base: jc.Tree = {}
         jc.set_path(base, ["system", "host-name", self.spec.get("hostname", self.name)])
         jc.set_path(base, ["system", "services", "rest", "http", "port", "3000"])
@@ -109,6 +110,12 @@ class SrxFirewall(Device):
 
     def port_admin_up(self, port: str) -> bool:
         return not jc.has(self.committed, "interfaces", port, "disable")
+
+    def summary(self) -> dict[str, Any]:
+        s = super().summary()
+        s.update(model=self.model, version=self.version,
+                 uncommitted_changes=self.candidate != self.committed, locked_by=self.lock_owner)
+        return s
 
     def system_description(self) -> str:
         return f"Juniper Networks, Inc. {self.model.lower()} internet router, kernel JUNOS {self.version}"

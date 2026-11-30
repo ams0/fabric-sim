@@ -1,0 +1,377 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ReactFlowProvider } from '@xyflow/react'
+import yaml from 'js-yaml'
+import { api } from './api'
+import type { Catalog, DeviceSpec, SimStatus, Selection, TopologySpec } from './types'
+import { TopologyCanvas } from './components/TopologyCanvas'
+import { DeviceInspector, EmptyInspector, LinkInspector } from './components/Inspector'
+import { GeneratorDialog, Modal } from './components/Dialogs'
+import { ReachabilityView } from './components/ReachabilityView'
+import { DevicesView } from './components/DevicesView'
+import { autoLayout, invalidLinks, linkEnds, needsLayout, newDevice, removeDevices, renameDevice } from './topology'
+
+type Tab = 'design' | 'devices' | 'reach'
+type Toast = { id: number; kind: 'ok' | 'error'; msg: string }
+
+/** Structural form of a spec (ignores canvas positions) used for dirty checks. */
+function structural(s: TopologySpec | null): string {
+  if (!s) return ''
+  return JSON.stringify({
+    name: s.name,
+    devices: s.devices.map(({ ui: _ui, ...rest }) => rest),
+    links: s.links.map(linkEnds),
+    defaults: s.defaults ?? null,
+  })
+}
+
+export default function App() {
+  const [catalog, setCatalog] = useState<Catalog | null>(null)
+  const [applied, setApplied] = useState<TopologySpec | null>(null)
+  const [draft, setDraftRaw] = useState<TopologySpec | null>(null)
+  const [past, setPast] = useState<TopologySpec[]>([])
+  const [future, setFuture] = useState<TopologySpec[]>([])
+  const [status, setStatus] = useState<SimStatus | null>(null)
+  const [selection, setSelection] = useState<Selection>(null)
+  const [tab, setTab] = useState<Tab>('design')
+  const [showGen, setShowGen] = useState(false)
+  const [showPortLabels, setShowPortLabels] = useState(false)
+  const [preserve, setPreserve] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [configView, setConfigView] = useState<{ name: string; data: Record<string, unknown> } | null>(null)
+  const [toasts, setToasts] = useState<Toast[]>([])
+  const [connected, setConnected] = useState(true)
+  const [fitKey, setFitKey] = useState(0)
+  const refit = () => setFitKey((k) => k + 1)
+  const fileRef = useRef<HTMLInputElement>(null)
+
+  const toast = useCallback((msg: string, kind: Toast['kind'] = 'ok') => {
+    const id = Date.now() + Math.random()
+    setToasts((t) => [...t, { id, kind, msg }])
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' ? 7000 : 3500)
+  }, [])
+  const onError = useCallback((m: string) => toast(m, 'error'), [toast])
+
+  const draftRef = useRef<TopologySpec | null>(null)
+  draftRef.current = draft
+  const setDraft = useCallback((next: TopologySpec) => {
+    const prev = draftRef.current
+    if (prev && prev !== next) {
+      setPast((p) => [...p.slice(-49), prev])
+      setFuture([])
+    }
+    draftRef.current = next
+    setDraftRaw(next)
+  }, [])
+
+  const undo = useCallback(() => {
+    if (!past.length || !draft) return
+    setFuture((f) => [draft, ...f])
+    setDraftRaw(past[past.length - 1])
+    setPast((p) => p.slice(0, -1))
+  }, [past, draft])
+  const redo = useCallback(() => {
+    if (!future.length || !draft) return
+    setPast((p) => [...p, draft])
+    setDraftRaw(future[0])
+    setFuture((f) => f.slice(1))
+  }, [future, draft])
+
+  // initial load
+  useEffect(() => {
+    ;(async () => {
+      try {
+        const [cat, spec] = await Promise.all([api.catalog(), api.spec()])
+        setCatalog(cat)
+        const laid = needsLayout(spec) ? autoLayout(spec) : spec
+        setApplied(laid)
+        setDraftRaw(laid)
+      } catch (e) {
+        onError(`Cannot reach simulator: ${(e as Error).message}`)
+        setConnected(false)
+      }
+    })()
+  }, [onError])
+
+  // live status polling
+  useEffect(() => {
+    let alive = true
+    const tick = async () => {
+      try {
+        const s = await api.status()
+        if (alive) {
+          setStatus(s)
+          setConnected(true)
+        }
+      } catch {
+        if (alive) setConnected(false)
+      }
+    }
+    void tick()
+    const id = setInterval(tick, 2000)
+    return () => {
+      alive = false
+      clearInterval(id)
+    }
+  }, [])
+
+  const dirty = useMemo(() => structural(draft) !== structural(applied), [draft, applied])
+  const invalid = useMemo(() => new Set(draft ? invalidLinks(draft, catalog) : []), [draft, catalog])
+
+  useEffect(() => {
+    const h = (e: BeforeUnloadEvent) => {
+      if (dirty) e.preventDefault()
+    }
+    window.addEventListener('beforeunload', h)
+    return () => window.removeEventListener('beforeunload', h)
+  }, [dirty])
+
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement
+      if (target.closest('input, select, textarea')) return
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault()
+        if (e.shiftKey) redo()
+        else undo()
+      }
+    }
+    window.addEventListener('keydown', h)
+    return () => window.removeEventListener('keydown', h)
+  }, [undo, redo])
+
+  const applyDraft = async () => {
+    if (!draft) return
+    if (invalid.size) {
+      onError(`${invalid.size} cable(s) reference missing or duplicate interfaces. Fix or delete them first.`)
+      return
+    }
+    setBusy(true)
+    try {
+      const res = await api.apply(draft, preserve)
+      setApplied(draft)
+      setStatus(await api.status())
+      toast(`Applied topology (generation ${res.generation})`)
+    } catch (e) {
+      onError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const revert = () => {
+    if (applied) {
+      setDraft(applied)
+      setSelection(null)
+    }
+  }
+
+  const exportYaml = () => {
+    if (!draft) return
+    const blob = new Blob([yaml.dump(draft, { noRefs: true, lineWidth: 120 })], { type: 'text/yaml' })
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = `${draft.name || 'topology'}.yaml`
+    a.click()
+    URL.revokeObjectURL(a.href)
+  }
+
+  const importYaml = async (file: File) => {
+    try {
+      const data = yaml.load(await file.text()) as TopologySpec
+      if (!data || !Array.isArray(data.devices)) throw new Error('file has no "devices" list')
+      data.links = data.links ?? []
+      data.name = data.name ?? file.name.replace(/\.ya?ml$/, '')
+      const v = await api.validate(data)
+      if (!v.valid) toast(`Imported, but it has errors: ${v.error}`, 'error')
+      else toast(`Imported ${data.devices.length} devices. Click Apply to load them into the simulator.`)
+      setDraft(needsLayout(data) ? autoLayout(data) : data)
+      setSelection(null)
+      refit()
+    } catch (e) {
+      onError(`Import failed: ${(e as Error).message}`)
+    }
+  }
+
+  const liveMatches = !dirty && !!status
+  const liveByName = useMemo(() => new Map((status?.devices ?? []).map((d) => [d.name, d])), [status])
+
+  if (!draft) {
+    return (
+      <div className="loading">
+        <h1>fabric-sim</h1>
+        <p>{connected ? 'Loading topology…' : 'Cannot reach the simulator API. Is `fabric-sim serve` running?'}</p>
+      </div>
+    )
+  }
+
+  const selDevice = selection?.kind === 'device' ? draft.devices.find((d) => d.name === selection.name) : undefined
+  const selLinkIdx = selection?.kind === 'link' && selection.index < draft.links.length ? selection.index : undefined
+  const liveLink = (() => {
+    if (selLinkIdx === undefined || !liveMatches) return undefined
+    const [a, b] = linkEnds(draft.links[selLinkIdx])
+    return status?.links.find((l) => (l.a === a && l.b === b) || (l.a === b && l.b === a))
+  })()
+
+  const updateDevice = (name: string, d: DeviceSpec) =>
+    setDraft({ ...draft, devices: draft.devices.map((x) => (x.name === name ? d : x)) })
+
+  const addDevice = (t: DeviceSpec['type']) => {
+    const d = newDevice(draft, t, catalog)
+    const xs = draft.devices.map((x) => x.ui?.x ?? 0)
+    d.ui = { x: (xs.length ? Math.max(...xs) : 0) + 220, y: t === 'gpu_node' || t === 'host' ? 400 : 220 }
+    setDraft({ ...draft, devices: [...draft.devices, d] })
+    setSelection({ kind: 'device', name: d.name })
+    setTab('design')
+  }
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <span className="logo-mark" aria-hidden>
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+              <circle cx="12" cy="4" r="2" /><circle cx="5" cy="13" r="2" /><circle cx="19" cy="13" r="2" />
+              <circle cx="5" cy="21" r="1.5" /><circle cx="19" cy="21" r="1.5" />
+              <path d="M11 5.7 6 11.3M13 5.7l5 5.6M5 15v4.5M19 15v4.5M7 13h10" />
+            </svg>
+          </span>
+          <div>
+            <div className="brand-name">fabric-sim</div>
+            <input className="topo-name" value={draft.name} aria-label="Topology name"
+                   onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+          </div>
+        </div>
+        <nav className="tabs">
+          {([['design', 'Topology'], ['devices', 'Devices'], ['reach', 'Reachability']] as const).map(([k, l]) => (
+            <button key={k} className={tab === k ? 'active' : ''} onClick={() => setTab(k)}>{l}</button>
+          ))}
+        </nav>
+        <div className="actions">
+          <span className={`conn ${connected ? 'ok' : 'error'}`}>{connected ? `live · gen ${status?.generation ?? '–'}` : 'disconnected'}</span>
+          {dirty ? <span className="pill warn">Unapplied changes</span> : <span className="pill">In sync</span>}
+          <label className="check small" title="Keep device configuration (VLANs, firewall config, host IPs) for devices that still exist">
+            <input type="checkbox" checked={preserve} onChange={(e) => setPreserve(e.target.checked)} /> keep device config
+          </label>
+          <button className="btn" onClick={revert} disabled={!dirty}>Revert</button>
+          <button className="btn primary" onClick={applyDraft} disabled={busy || !dirty}>{busy ? 'Applying…' : 'Apply'}</button>
+        </div>
+      </header>
+
+      {tab === 'design' && (
+        <div className="design">
+          <div className="toolbar">
+            <button className="btn small" onClick={() => setShowGen(true)} disabled={!catalog}>Generate pod…</button>
+            <span className="sep" />
+            {(['sonic', 'srx', 'gpu_node', 'host'] as const).map((t) => (
+              <button key={t} className="btn small ghost" onClick={() => addDevice(t)}>
+                + {t === 'sonic' ? 'Switch' : t === 'srx' ? 'Firewall' : t === 'gpu_node' ? 'GPU node' : 'Host'}
+              </button>
+            ))}
+            <span className="sep" />
+            <button className="btn small ghost" onClick={() => { setDraft(autoLayout(draft)); refit() }}>Auto-layout</button>
+            <button className="btn small ghost" onClick={undo} disabled={!past.length} title="Ctrl+Z">Undo</button>
+            <button className="btn small ghost" onClick={redo} disabled={!future.length} title="Ctrl+Shift+Z">Redo</button>
+            <label className="check small"><input type="checkbox" checked={showPortLabels} onChange={(e) => setShowPortLabels(e.target.checked)} /> port labels</label>
+            <span className="grow" />
+            <button className="btn small ghost" onClick={() => fileRef.current?.click()}>Import YAML</button>
+            <button className="btn small ghost" onClick={exportYaml}>Export YAML</button>
+            <input ref={fileRef} type="file" accept=".yaml,.yml" hidden
+                   onChange={(e) => { const f = e.target.files?.[0]; if (f) void importYaml(f); e.target.value = '' }} />
+            <button className="btn small ghost" title="Wipe all device configuration back to factory/topology defaults"
+                    onClick={async () => { if (confirm('Reset all device configuration to defaults?')) { await api.reset(); toast('Device state reset') } }}>
+              Factory reset devices
+            </button>
+          </div>
+          {invalid.size > 0 && (
+            <div className="banner error inline">
+              {invalid.size} cable(s) point at interfaces that no longer exist, for example after a SKU or model change.
+              <button className="btn small" onClick={() => setDraft({ ...draft, links: draft.links.filter((_, i) => !invalid.has(i)) })}>
+                Remove them
+              </button>
+            </div>
+          )}
+          <div className="design-body">
+            <div className="canvas">
+              <ReactFlowProvider>
+                <TopologyCanvas
+                  draft={draft} status={status} liveMatches={liveMatches} catalog={catalog} selection={selection}
+                  showPortLabels={showPortLabels} invalid={invalid} onSelect={setSelection} onChange={setDraft} onError={onError}
+                  fitKey={fitKey}
+                />
+              </ReactFlowProvider>
+              <div className="legend">
+                <span><i className="lg up" />link up</span>
+                <span><i className="lg oper-down" />oper down</span>
+                <span><i className="lg down" />unplugged</span>
+                <span><i className="lg draft" />not applied</span>
+              </div>
+            </div>
+            <aside className="side">
+              {selDevice ? (
+                <DeviceInspector
+                  device={selDevice} draft={draft} catalog={catalog}
+                  live={liveMatches ? liveByName.get(selDevice.name) : undefined}
+                  onChange={(d) => updateDevice(selDevice.name, d)}
+                  onRename={(n) => { setDraft(renameDevice(draft, selDevice.name, n)); setSelection({ kind: 'device', name: n }) }}
+                  onDelete={() => { setDraft(removeDevices(draft, new Set([selDevice.name]))); setSelection(null) }}
+                  onPower={async (a) => { try { await api.power(selDevice.name, a); setStatus(await api.status()) } catch (e) { onError((e as Error).message) } }}
+                  onShowConfig={async () => { try { setConfigView({ name: selDevice.name, data: await api.deviceConfig(selDevice.name) }) } catch (e) { onError((e as Error).message) } }}
+                  onSelectLink={(i) => setSelection({ kind: 'link', index: i })}
+                />
+              ) : selLinkIdx !== undefined ? (
+                <LinkInspector
+                  index={selLinkIdx} draft={draft} catalog={catalog} live={liveLink} invalid={invalid.has(selLinkIdx)}
+                  onChange={(ends) => setDraft({ ...draft, links: draft.links.map((l, i) => (i === selLinkIdx ? ends : l)) })}
+                  onDelete={() => { setDraft({ ...draft, links: draft.links.filter((_, i) => i !== selLinkIdx) }); setSelection(null) }}
+                  onToggle={async (up) => { if (liveLink) { await api.setLink(liveLink.id, up); setStatus(await api.status()) } }}
+                />
+              ) : (
+                <EmptyInspector draft={draft} onAdd={addDevice} />
+              )}
+            </aside>
+          </div>
+        </div>
+      )}
+
+      {tab === 'devices' && (
+        <DevicesView status={status} onOpen={(n) => { setSelection({ kind: 'device', name: n }); setTab('design') }} />
+      )}
+      {tab === 'reach' && <ReachabilityView generation={status?.generation ?? 0} onError={onError} />}
+
+      {showGen && catalog && (
+        <GeneratorDialog
+          catalog={catalog}
+          onClose={() => setShowGen(false)}
+          onGenerate={async (p) => {
+            const spec = await api.generate({ ...p })
+            setDraft(autoLayout(spec))
+            setSelection(null)
+            refit()
+            setShowGen(false)
+            toast(`Generated ${spec.devices.length} devices. Click Apply to load them into the simulator.`)
+          }}
+        />
+      )}
+      {configView && (
+        <Modal title={`${configView.name}: running configuration`} onClose={() => setConfigView(null)} wide>
+          <pre className="config">
+            {configView.data.format === 'junos-set'
+              ? String(configView.data.committed)
+              : JSON.stringify(configView.data.config_db ?? configView.data.nics, null, 2)}
+          </pre>
+          {configView.data.format === 'junos-set' && configView.data.candidate !== configView.data.committed && (
+            <>
+              <h3>Candidate (uncommitted)</h3>
+              <pre className="config">{String(configView.data.candidate)}</pre>
+            </>
+          )}
+        </Modal>
+      )}
+      <div className="toasts" role="status">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast ${t.kind}`}>{t.msg}</div>
+        ))}
+      </div>
+    </div>
+  )
+}

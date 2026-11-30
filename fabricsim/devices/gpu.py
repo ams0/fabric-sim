@@ -454,7 +454,7 @@ class GpuNode(EndpointDevice):
         @app.get("/redfish/v1/Managers/1", dependencies=a)
         async def manager():
             return {"@odata.id": "/redfish/v1/Managers/1", "Id": "1", "Name": "BMC", "ManagerType": "BMC",
-                    "FirmwareVersion": "1.02.10", "Status": {"State": "Enabled", "Health": "OK"},
+                    "FirmwareVersion": dev.spec.get("bmc_firmware", "1.02.10"), "Status": {"State": "Enabled", "Health": "OK"},
                     "VirtualMedia": {"@odata.id": "/redfish/v1/Managers/1/VirtualMedia"}}
 
         @app.get("/redfish/v1/Managers/1/VirtualMedia", dependencies=a)
@@ -504,6 +504,6 @@ class GpuNode(EndpointDevice):
 
     def summary(self) -> dict[str, Any]:
         s = super().summary()
-        s.update(power_state=self.power_state, os=self.os["image"], os_state=self.os_state(),
+        s.update(bmc_firmware=self.spec.get("bmc_firmware", "1.02.10"), power_state=self.power_state, os=self.os["image"], os_state=self.os_state(),
                  gpus=len(self.gpus), gpu_model=self.gpu_model, nics=list(self.nics.values()))
         return s

@@ -1,4 +1,8 @@
-"""Command line entry point: ``fabric-sim serve topologies/default.yaml``."""
+"""Command line entry point.
+
+    fabric-sim serve topologies/default.yaml
+    fabric-sim generate --spines 2 --leaves 4 --gpus-per-leaf 8 > pod.yaml
+"""
 
 from __future__ import annotations
 
@@ -8,25 +12,30 @@ import json
 import sys
 
 import uvicorn
+import yaml
 
 from .app import build_control_app
+from .generator import generate
+from .runtime import Runtime
 from .simulator import Simulator
 
 
 async def _serve(sim: Simulator, host: str, port: int, device_ports: bool, log_level: str) -> None:
-    device_apps = {n: d.build_app() for n, d in sim.devices.items()}
-    servers = [uvicorn.Server(uvicorn.Config(build_control_app(sim, device_apps), host=host, port=port,
-                                             log_level=log_level))]
+    rt = Runtime(sim, host=host, control_port=port, log_level=log_level)
+    rt.serve_device_ports = device_ports
     if device_ports:
-        for name, d in sim.devices.items():
-            if d.port:
-                servers.append(uvicorn.Server(uvicorn.Config(device_apps[name], host=host, port=d.port,
-                                                             log_level=log_level)))
-    print(f"fabric-sim '{sim.name}': control API on http://{host}:{port}", file=sys.stderr)
+        await rt.sync_servers()
+    control = uvicorn.Server(uvicorn.Config(build_control_app(rt), host=host, port=port, log_level=log_level))
+    print(f"fabric-sim '{sim.name}': UI http://{host}:{port}/ui/   API docs http://{host}:{port}/docs",
+          file=sys.stderr)
+    listening = rt.listening()
     for name, d in sim.devices.items():
-        own = f"http://{host}:{d.port}" if (device_ports and d.port) else "-"
+        own = f"http://{host}:{listening[name]}" if name in listening else rt.port_errors.get(name, "-")
         print(f"  {name:12} {d.type:9} own port: {own:28} mounted: /devices/{name}", file=sys.stderr)
-    await asyncio.gather(*(s.serve() for s in servers))
+    try:
+        await control.serve()
+    finally:
+        await rt.stop_servers()
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -40,8 +49,26 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--log-level", default="warning")
     v = sub.add_parser("validate", help="load a topology and print a summary")
     v.add_argument("topology")
+    g = sub.add_parser("generate", help="print a generated leaf/spine topology as YAML")
+    g.add_argument("--name", default="gpu-pod")
+    g.add_argument("--spines", type=int, default=2)
+    g.add_argument("--leaves", type=int, default=4)
+    g.add_argument("--gpus-per-leaf", type=int, default=4)
+    g.add_argument("--firewalls", type=int, default=1)
+    g.add_argument("--border-leaves", type=int, default=1)
+    g.add_argument("--leaf-hwsku", default="Accton-AS9726-32D")
+    g.add_argument("--spine-hwsku", default="Accton-AS9726-32D")
+    g.add_argument("--sonic-version", default="202405")
+    g.add_argument("--gpu-model", default="H100")
     args = p.parse_args(argv)
 
+    if args.cmd == "generate":
+        spec = generate(name=args.name, spines=args.spines, leaves=args.leaves, gpus_per_leaf=args.gpus_per_leaf,
+                        firewalls=args.firewalls, border_leaves=args.border_leaves, leaf_hwsku=args.leaf_hwsku,
+                        spine_hwsku=args.spine_hwsku, sonic_version=args.sonic_version, gpu_model=args.gpu_model)
+        Simulator(spec)  # validate
+        yaml.safe_dump(spec, sys.stdout, sort_keys=False, default_flow_style=None)
+        return
     sim = Simulator.from_file(args.topology)
     if args.cmd == "validate":
         print(json.dumps(sim.describe(), indent=2))

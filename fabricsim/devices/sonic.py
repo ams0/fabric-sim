@@ -122,15 +122,18 @@ class SonicSwitch(Device):
 
     # ---- state ---------------------------------------------------------
     def reset(self) -> None:
-        nports = int(self.spec.get("ports", 32))
-        speed = str(self.spec.get("port_speed", 400000))
+        from ..catalog import SONIC_HWSKUS
+        sku = SONIC_HWSKUS.get(self.spec.get("hwsku", "Accton-AS9726-32D"), {})
+        nports = int(self.spec.get("ports") or sku.get("ports", 32))
+        speed = str(self.spec.get("port_speed") or sku.get("speed", 400000))
+        self.version = str(self.spec.get("version", "202405"))
         self.port_names = [f"Ethernet{i * 4}" for i in range(nports)]
         db: dict[str, dict[str, dict[str, Any]]] = {
             "DEVICE_METADATA": {
                 "localhost": {
                     "hostname": self.spec.get("hostname", self.name),
                     "hwsku": self.spec.get("hwsku", "Accton-AS9726-32D"),
-                    "platform": self.spec.get("platform", "x86_64-accton_as9726_32d-r0"),
+                    "platform": self.spec.get("platform") or sku.get("platform", "x86_64-accton_as9726_32d-r0"),
                     "mac": self.chassis_mac,
                     "bgp_asn": str(self.spec.get("asn", 65000)),
                     "type": self.spec.get("role", "LeafRouter"),
@@ -158,8 +161,23 @@ class SonicSwitch(Device):
         return {"config_db": copy.deepcopy(self.config_db)}
 
     def import_state(self, state: dict[str, Any]) -> None:
-        if "config_db" in state:
-            self.config_db = copy.deepcopy(state["config_db"])
+        if "config_db" not in state:
+            return
+        db = copy.deepcopy(state["config_db"])
+        # Reconcile with the current platform (port count may have changed).
+        fresh = self.config_db["PORT"]
+        old = db.get("PORT", {})
+        db["PORT"] = {p: {**fresh[p], **old.get(p, {})} for p in self.port_names}
+        db["DEVICE_METADATA"] = self.config_db["DEVICE_METADATA"]
+        for table in ("VLAN_MEMBER", "INTERFACE"):
+            for key in list(db.get(table, {})):
+                ifname = key.split("|")[1] if table == "VLAN_MEMBER" else key.split("|")[0]
+                if ifname.startswith("Ethernet") and ifname not in fresh:
+                    del db[table][key]
+        for t in db.get("ACL_TABLE", {}).values():
+            if isinstance(t.get("ports"), list):
+                t["ports"] = [p for p in t["ports"] if not p.startswith("Ethernet") or p in fresh]
+        self.config_db = db
 
     def interfaces(self) -> list[str]:
         return list(self.port_names)
@@ -168,7 +186,7 @@ class SonicSwitch(Device):
         return self.config_db.get("PORT", {}).get(port, {}).get("admin_status", "up") == "up"
 
     def system_description(self) -> str:
-        return "SONiC Software Version: SONiC.202405-sim - HwSku: " + self.config_db["DEVICE_METADATA"]["localhost"]["hwsku"]
+        return f"SONiC Software Version: SONiC.{self.version} - HwSku: " + self.config_db["DEVICE_METADATA"]["localhost"]["hwsku"]
 
     # ---- validation (CVL equivalent) ----------------------------------
     @staticmethod
@@ -478,6 +496,20 @@ class SonicSwitch(Device):
             del tbl[key]
 
     # ---- OpenConfig read-only views ----------------------------------
+    def summary(self) -> dict[str, Any]:
+        s = super().summary()
+        md = self.config_db["DEVICE_METADATA"]["localhost"]
+        s.update(version=self.version, hwsku=md["hwsku"], role=md["type"], asn=md["bgp_asn"])
+        return s
+
+    def oc_system(self) -> dict[str, Any]:
+        md = self.config_db["DEVICE_METADATA"]["localhost"]
+        return {"openconfig-system:system": {"state": {
+            "hostname": md["hostname"], "software-version": f"SONiC.{self.version}",
+        }}, "openconfig-platform:components": {"component": [{
+            "name": "chassis", "state": {"part-no": md["hwsku"], "serial-no": self.serial,
+                                         "software-version": f"SONiC.{self.version}"}}]}}
+
     def oc_interfaces(self) -> dict[str, Any]:
         out = []
         for p in self.port_names:
@@ -540,6 +572,10 @@ class SonicSwitch(Device):
                     if request.method != "GET":
                         raise RestconfError(405, "operation-not-supported", "read-only in simulator")
                     return JSONResponse(dev.oc_interfaces())
+                if sub.startswith("openconfig-system:system") or sub.startswith("openconfig-platform:components"):
+                    if request.method != "GET":
+                        raise RestconfError(405, "operation-not-supported", "read-only")
+                    return JSONResponse(dev.oc_system())
                 if sub.startswith("openconfig-lldp:lldp"):
                     if request.method != "GET":
                         raise RestconfError(405, "operation-not-supported", "read-only")

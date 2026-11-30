@@ -21,10 +21,42 @@ routes, ACLs, SRX zones and policies, cabling, link and power state). You can th
 
 ```bash
 pip install -e '.[dev]'
-fabric-sim serve topologies/default.yaml        # control API on :8080, each device on its own port
+(cd ui && npm ci && npm run build)              # build the web UI (once)
+fabric-sim serve topologies/default.yaml        # UI: http://127.0.0.1:8080/ui/  · each device on its own port
 python examples/tenant_isolation.py             # onboard 2 tenants, print reachability matrix
 pytest
 ```
+
+Or with Docker, which builds the UI for you: `docker build -t fabric-sim . && docker run -p 8080:8080 -p 9001-9300:9001-9300 fabric-sim`
+
+## Web UI
+
+`http://127.0.0.1:8080/ui/` is a React control panel. Everything it does goes through the `/sim` API.
+
+* **Topology designer:**
+  * Add SONiC switches, SRX firewalls, GPU nodes and hosts, and set each one's hardware SKU or
+    model, SONiC/Junos version, GPU model and count, OS image, BMC firmware, ASN, loopback, API
+    port and credentials.
+  * Drag between two devices to add a cable. It takes the next free interface on each side, and
+    you can change the ports in the inspector.
+  * Rename and delete devices, auto-layout, undo and redo, and import or export YAML.
+* **Generate pod:** builds a leaf/spine Clos from counts (spines, leaves, GPU nodes per leaf,
+  firewalls, border leaves) and SKUs. The same generator is on the CLI:
+  `fabric-sim generate --leaves 8 --gpus-per-leaf 16 > pod.yaml`.
+* **Apply** hot-swaps the running topology:
+  * Per-device listeners start and stop as needed.
+  * Device configuration (CONFIG_DB, SRX config, host IPs) is kept for devices that still exist,
+    unless you untick *keep device config*. If a SKU change removes ports, configuration on those
+    ports is dropped.
+* **Live state:** status dots and port up counts, cables coloured by link state, and failure
+  injection (unplug a cable, power-cycle a GPU node). It also shows the running config of each
+  device.
+* **Devices:** endpoints, logins and API docs for every device.
+* **Reachability:** a colour-coded all-pairs matrix (ICMP, TCP or UDP with a port). Click a
+  cell to see the hop-by-hop trace and why traffic was allowed or dropped.
+
+For UI development, run `cd ui && npm run dev`. Vite serves the UI on :5173 and proxies `/sim`
+and `/devices` to the simulator on :8080.
 
 ```
 reachability (row -> column):
@@ -112,7 +144,10 @@ storage and similar services.
 
 | | |
 |---|---|
-| `GET /sim/topology`, `/sim/devices` | inventory, ports, credentials, links |
+| `GET /sim/topology`, `/sim/devices`, `/sim/status` | inventory, ports and oper state, credentials, links, listener state |
+| `GET/PUT /sim/topology/spec?preserve_state=true`, `POST /sim/topology/validate` | read, hot-apply or validate the topology spec |
+| `GET /sim/catalog`, `POST /sim/generate` | available SKUs, models and versions; Clos generator |
+| `POST /sim/devices/{name}/power` `{"action":"on\|off\|cycle"}`, `GET /sim/devices/{name}/config` | GPU power, running config |
 | `POST /sim/reachability` `{"source":"gpu01","destination":"10.200.0.11","protocol":"tcp","port":22}` | forward and return trace with a reason |
 | `GET /sim/reachability/matrix?devices=gpu01,gpu02` | all-pairs matrix, ideal for isolation assertions in CI |
 | `GET /sim/l3-interfaces` | computed L3 interfaces, L2 domains and VRFs (for debugging) |
@@ -137,9 +172,13 @@ Sources and destinations can be `device`, `device:nic` or an IP address.
 ## Writing topologies
 See `topologies/default.yaml`. Device fields are `name`, `type` (`sonic|srx|gpu_node|host`),
 `port`, `mgmt_ip` and `auth: {username, password, enabled}`. Each type also has its own options:
-* **sonic:** `ports`, `asn`, `loopback`, `hwsku`, `config_db` (initial overlay)
-* **srx:** `model`, `interfaces`, `initial_config` (set commands)
-* **gpu_node:** `gpus`, `gpu_model`, `nics`, `power`, `os`, `provision_seconds`
+* **sonic:** `hwsku` (sets the port count and speed), `version`, `role`, `ports`, `asn`,
+  `loopback`, `config_db` (initial overlay)
+* **srx:** `model` (sets the interface list), `version`, `interfaces`, `initial_config` (set commands)
+* **gpu_node:** `gpus`, `gpu_model`, `model`, `nics`, `power`, `os`, `bmc_firmware`,
+  `provision_seconds`
+
+Extra keys such as `ui: {x, y}` (canvas position) are ignored by the simulator.
 
 Links are written as `[devA:port, devB:port]`. `defaults: {<type>: {...}}` applies settings to
 every device of a type.
@@ -148,5 +187,4 @@ every device of a type.
 * gNMI for SONiC and NETCONF over SSH for SRX (PyEZ / ncclient compatibility)
 * PortChannel/LAG and MCLAG, a BGP EVPN route view, source NAT on SRX
 * Backend RDMA fabric (rail-optimised topology, RoCE QoS/PFC config) and InfiniBand (UFM API)
-* Topology generator for large pods, a persistent state file, and a web UI with live topology
-  and reachability
+* Persistent state file, and a UI view for SONiC/SRX configuration diffs

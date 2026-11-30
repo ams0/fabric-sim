@@ -23,5 +23,8 @@ fabric-sim = "fabricsim.cli:main"
 [tool.setuptools.packages.find]
 include = ["fabricsim*"]
 
+[tool.setuptools.package-data]
+fabricsim = ["ui_dist/*", "ui_dist/**/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

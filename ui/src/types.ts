@@ -1,0 +1,130 @@
+export type DeviceType = 'sonic' | 'srx' | 'gpu_node' | 'host'
+
+export interface NicSpec {
+  name: string
+  address?: string | null
+  gateway?: string | null
+  vlan?: number | null
+}
+
+export interface DeviceSpec {
+  name: string
+  type: DeviceType
+  port?: number | null
+  mgmt_ip?: string
+  ui?: { x: number; y: number }
+  // type specific
+  role?: string
+  hwsku?: string
+  version?: string
+  asn?: number
+  loopback?: string
+  model?: string
+  interfaces?: string[]
+  gpus?: number
+  gpu_model?: string
+  os?: string
+  power?: string
+  bmc_firmware?: string
+  nics?: (string | NicSpec)[]
+  auth?: { username?: string; password?: string; enabled?: boolean }
+  [k: string]: unknown
+}
+
+export type LinkTuple = [string, string]
+export type LinkSpec = LinkTuple | { id?: string; a: string; b: string }
+
+export interface TopologySpec {
+  name: string
+  devices: DeviceSpec[]
+  links: LinkSpec[]
+  defaults?: Record<string, unknown>
+}
+
+export interface Catalog {
+  types: {
+    sonic: {
+      label: string
+      roles: string[]
+      hwskus: Record<string, { ports: number; speed: number; platform: string }>
+      versions: string[]
+      defaults: Record<string, unknown>
+    }
+    srx: { label: string; models: Record<string, string[]>; versions: string[]; defaults: Record<string, unknown> }
+    gpu_node: {
+      label: string
+      gpu_models: string[]
+      server_models: string[]
+      os_images: string[]
+      bmc_firmware: string[]
+      defaults: Record<string, unknown>
+    }
+    host: { label: string; defaults: Record<string, unknown> }
+  }
+}
+
+export interface IfStatus {
+  name: string
+  admin_up: boolean
+  oper_up: boolean
+  peer: string | null
+  link: string | null
+}
+
+export interface DeviceStatus {
+  name: string
+  type: DeviceType
+  port: number | null
+  mgmt_ip: string | null
+  serial: string
+  credentials: { username: string; password: string } | null
+  interfaces: IfStatus[]
+  listening_port: number | null
+  listen_error: string | null
+  version?: string
+  hwsku?: string
+  role?: string
+  model?: string
+  power_state?: string
+  os?: string
+  os_state?: string
+  gpus?: number
+  gpu_model?: string
+  uncommitted_changes?: boolean
+  nics?: NicSpec[]
+}
+
+export interface LinkStatus {
+  id: string
+  a: string
+  b: string
+  up: boolean
+}
+
+export interface SimStatus {
+  name: string
+  generation: number
+  devices: DeviceStatus[]
+  links: LinkStatus[]
+}
+
+export interface TraceHop {
+  device: string
+  action: string
+}
+
+export interface TraceResult {
+  source?: string
+  destination?: string
+  reachable: boolean
+  reason: string | null
+  forward: TraceHop[]
+  return: TraceHop[]
+}
+
+export interface MatrixResult {
+  endpoints: { id: string; ip: string }[]
+  matrix: Record<string, Record<string, boolean>>
+}
+
+export type Selection = { kind: 'device'; name: string } | { kind: 'link'; index: number } | null
