@@ -5,6 +5,19 @@ release automatically (`.github/workflows/release.yml`): CI runs, the container 
 as `ghcr.io/ams0/fabric-sim:X.Y.Z` and `:X.Y`, and the tag and GitHub Release are created with
 the entry below as the notes. Bump `version` in `pyproject.toml` to match first.
 
+## v0.4.0 - 2026-12-01
+
+- **Web terminal**: open a shell on any switch, firewall or GPU node right in the UI, from the
+  inspector's *Terminal* button, by double-clicking a node, or from the Devices page.
+  - Sessions open in a dock at the bottom with tabs, connection status, reconnect,
+    maximize/minimize and a device picker, and keep running while you switch pages.
+  - Each session is a real SSH session to the device (pty, resize) bridged over a WebSocket
+    (`/sim/devices/{name}/terminal`) and rendered with xterm.js. Devices without an SSH port
+    fall back to the built-in CLI.
+  - The terminal code loads only when first used.
+- **Fix**: resizing an interactive SSH window no longer prints an extra prompt.
+- New runtime dependency: `websockets`.
+
 ## v0.3.0 - 2026-12-01
 
 - **SSH into every device**: each device has an `ssh_port` on the simulator host (same IP,
