@@ -1,0 +1,178 @@
+name: Release
+
+# Publishes the newest entry of RELEASES.md.
+#
+# Automatic: merging a change to RELEASES.md on main releases its top "## vX.Y.Z" entry,
+# unless that tag already exists (then nothing happens). Manual: Actions -> Release ->
+# "Run workflow" on main does the same (optionally with an explicit version).
+#
+#   plan    - read the entry, check format / pyproject.toml version / tag not taken
+#   ci      - full CI suite (reuses ci.yml) on the exact commit
+#   image   - build + smoke-test the container, push ghcr.io/<owner>/fabric-sim:X.Y.Z (+ :X.Y)
+#   release - create the tag and GitHub Release, notes = the RELEASES.md entry
+# Pre-releases (v1.2.3-rc.1) are marked as such and do not move :X.Y.
+on:
+  push:
+    branches: [main]
+    paths: [RELEASES.md]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release (default: newest entry in RELEASES.md)"
+        required: false
+        type: string
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      version: ${{ steps.plan.outputs.version }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read RELEASES.md and validate
+        id: plan
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          entry=$(python3 .github/scripts/release_entry.py version)
+          version="${INPUT_VERSION:-$entry}"
+          echo "Newest RELEASES.md entry: $entry; releasing: $version"
+          if ! [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::version must look like v1.2.3 or v1.2.3-rc.1 (got '$version')"; exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$version" >/dev/null; then
+            echo "Tag $version already exists - nothing to release."
+            echo "::notice::$version is already released; add a new entry at the top of RELEASES.md to release again"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$version" != "$entry" ]; then
+            echo "::error::$version has no entry at the top of RELEASES.md (newest is $entry)"; exit 1
+          fi
+          pkg=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
+          if [ "v$pkg" != "${version%%-*}" ] && [ "v$pkg" != "$version" ]; then
+            echo "::error::pyproject.toml version is $pkg; bump it to ${version#v} in the same change"; exit 1
+          fi
+          {
+            echo "release=true"
+            echo "version=$version"
+            [[ "$version" == *-* ]] && echo "prerelease=true" || echo "prerelease=false"
+          } >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    uses: ./.github/workflows/ci.yml
+
+  image:
+    needs: [plan, ci]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}},value=${{ needs.plan.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.plan.outputs.version }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.plan.outputs.version }}
+
+      - name: Build for smoke test (amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: fabric-sim:release-test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test container
+        run: |
+          docker run -d --name sim -p 8080:8080 -p 9001-9300:9001-9300 -p 8300-8399:8300-8399 \
+            -p 50050-50199:50050-50199 fabric-sim:release-test
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/sim/status > /dev/null && break; sleep 1; done
+          curl -sf http://127.0.0.1:8080/ui/ | grep -q "Fabric Sim Console"
+          curl -sf -u root:0penBmc http://127.0.0.1:9201/redfish/v1/Systems/1 | grep -q PowerState
+          docker exec sim python examples/tenant_isolation.py
+          timeout 3 bash -c '</dev/tcp/127.0.0.1/8300'
+          timeout 3 bash -c '</dev/tcp/127.0.0.1/50052'
+          docker rm -f sim
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push (amd64 + arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release:
+    needs: [plan, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+        run: |
+          image="${IMAGE}:${VERSION#v}"
+          {
+            python3 .github/scripts/release_entry.py notes
+            echo
+            echo "## Container image"
+            echo
+            echo '```bash'
+            echo "docker run --rm -p 8080:8080 -p 9001-9300:9001-9300 -p 8300-8399:8300-8399 \\"
+            echo "  -p 50050-50199:50050-50199 ${image}"
+            echo '```'
+            echo
+            echo "Then open http://localhost:8080/ui/"
+          } > notes.md
+          flags=(--repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "fabric-sim $VERSION"
+                 --notes-file notes.md --generate-notes)
+          [ "$PRERELEASE" = "true" ] && flags+=(--prerelease)
+          gh release create "$VERSION" "${flags[@]}"
+          {
+            echo "### Released $VERSION"
+            echo "Image: \`$image\`"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -59,6 +59,23 @@ To build it locally, run `docker build -t fabric-sim .`.
 Redfish, tenant example inside the container). It pushes to GHCR only from the default branch
 and from `v*` tags.
 
+### Releasing
+
+Releases are driven by [`RELEASES.md`](RELEASES.md):
+1. Add a `## vX.Y.Z - date` entry **at the top** with the notes, and bump `version` in
+   `pyproject.toml` to match.
+2. Merge to `main`.
+
+`.github/workflows/release.yml` then:
+* checks the entry (version format, `pyproject.toml` match, tag not already taken)
+* runs the full CI suite on that commit
+* builds and smoke-tests the image, and pushes `ghcr.io/ams0/fabric-sim:X.Y.Z` and `:X.Y`
+* creates the `vX.Y.Z` tag and GitHub Release, using the entry as the release notes
+
+Editing `RELEASES.md` without adding a new version does nothing. Pre-release versions such as
+`v1.0.0-rc.1` are published as pre-releases. You can also start the workflow by hand from
+Actions → Release → Run workflow.
+
 ## Web UI
 
 `http://127.0.0.1:8080/ui/` is a React control panel. Everything it does goes through the `/sim` API.

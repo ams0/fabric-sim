@@ -5,10 +5,12 @@ on:
     branches: ["**"]
   pull_request:
   workflow_dispatch:
+  workflow_call:  # reused by release.yml
 
+# github.workflow is the caller's name when reused, so a release never cancels (or is cancelled by) normal CI.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.workflow == 'CI' }}
 
 permissions:
   contents: read
