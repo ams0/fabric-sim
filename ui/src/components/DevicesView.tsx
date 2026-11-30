@@ -1,6 +1,15 @@
-import type { SimStatus } from '../types'
+import type { NicSpec, SimStatus } from '../types'
 import { DeviceIcon } from './DeviceNode'
 import { TYPE_LABEL } from '../topology'
+
+function nicLine(nics: NicSpec[]): string {
+  const g = new Map<number, number>()
+  for (const n of nics) {
+    const sp = Math.round((n.speed_mbps ?? 0) / 1000)
+    g.set(sp, (g.get(sp) ?? 0) + 1)
+  }
+  return [...g].map(([s, c]) => `${c}×${s}G`).join(' + ')
+}
 
 export function DevicesView({ status, onOpen }: { status: SimStatus | null; onOpen: (name: string) => void }) {
   if (!status) return <div className="empty">Loading…</div>
@@ -27,7 +36,7 @@ export function DevicesView({ status, onOpen }: { status: SimStatus | null; onOp
             const platform =
               d.type === 'sonic' ? `${d.hwsku} · SONiC ${d.version}`
                 : d.type === 'srx' ? `${d.model} · Junos ${d.version}`
-                  : d.type === 'gpu_node' ? `${d.gpus}× ${d.gpu_model} · ${d.os}`
+                  : d.type === 'gpu_node' ? `${d.gpus}× ${d.gpu_name ?? d.gpu_model} · ${nicLine(d.nics ?? [])} · ${d.os}`
                     : (d.nics ?? []).map((n) => n.address).filter(Boolean).join(', ')
             const state =
               d.type === 'gpu_node' ? `${d.power_state}${d.power_state === 'On' ? ` · OS ${d.os_state}` : ''}`

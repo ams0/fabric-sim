@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .catalog import SONIC_HWSKUS, SRX_MODELS
+from .catalog import GPU_CATALOG, SONIC_HWSKUS, SRX_MODELS, nic_profile
 
 
 def generate(
@@ -21,8 +21,12 @@ def generate(
     srx_model: str = "SRX4600",
     junos_version: str = "23.4R1.10",
     gpu_model: str = "H100",
-    gpus_per_node: int = 8,
+    gpus_per_node: int | None = None,
+    nic_profile_name: str = "frontend-only",
+    backend_fabric: bool = False,
+    rail_hwsku: str = "Mellanox-SN5600-O64",
     base_port: int = 9000,
+    **aliases: Any,
 ) -> dict[str, Any]:
     """Build a Clos topology.
 
@@ -31,6 +35,15 @@ def generate(
     ``border_leaves`` leaves also connect to the firewalls, and each firewall
     connects to an ``internet`` host.
     """
+    if "nic_profile" in aliases:
+        nic_profile_name = aliases.pop("nic_profile")
+    if aliases:
+        raise TypeError(f"unexpected parameters: {sorted(aliases)}")
+    if gpus_per_node is None:
+        gpus_per_node = GPU_CATALOG.get(gpu_model, {}).get("per_node", 8)
+    nics_template = nic_profile(nic_profile_name)
+    frontend = next((n["name"] for n in nics_template if n["role"] == "frontend"), nics_template[0]["name"])
+    backend = [n["name"] for n in nics_template if n["role"] == "backend"]
     if spines < 0 or leaves < 1 or gpus_per_leaf < 0 or firewalls < 0:
         raise ValueError("invalid counts")
     border_leaves = min(border_leaves, leaves) if firewalls else 0
@@ -70,8 +83,9 @@ def generate(
             node_idx += 1
             gname = f"gpu{node_idx:02d}"
             devices.append({"name": gname, "type": "gpu_node", "gpus": gpus_per_node, "gpu_model": gpu_model,
-                            "port": next_port(), "mgmt_ip": f"192.168.1.{node_idx}"})
-            links.append([f"{gname}:eth0", f"{lname}:Ethernet{g * 4}"])
+                            "port": next_port(), "mgmt_ip": f"192.168.{1 + node_idx // 250}.{node_idx % 250 or 250}",
+                            "nics": [dict(n) for n in nics_template]})
+            links.append([f"{gname}:{frontend}", f"{lname}:Ethernet{g * 4}"])
     for f in range(firewalls):
         fname = f"fw{f + 1}"
         devices.append({"name": fname, "type": "srx", "model": srx_model, "version": junos_version,
@@ -85,4 +99,18 @@ def generate(
                             "nics": [{"name": "eth0", "address": f"203.0.{113 + f}.10/24",
                                       "gateway": f"203.0.{113 + f}.1"}]})
             links.append([f"{fname}:{fw_ifaces[border_leaves]}", f"{iname}:eth0"])
+    if backend_fabric and backend:
+        # Rail-optimised backend: NIC i of every node goes to rail switch i.
+        # Nodes are split into groups no larger than the rail switch port count.
+        rail_ports = SONIC_HWSKUS.get(rail_hwsku, {"ports": 64})["ports"]
+        gpu_nodes = [d["name"] for d in devices if d["type"] == "gpu_node"]
+        groups = [gpu_nodes[i:i + rail_ports] for i in range(0, len(gpu_nodes), rail_ports)]
+        for gi, group in enumerate(groups):
+            for r, nic in enumerate(backend):
+                rname = f"rail{r + 1}" if len(groups) == 1 else f"rail{gi + 1}-{r + 1}"
+                devices.append({"name": rname, "type": "sonic", "role": "LeafRouter", "hwsku": rail_hwsku,
+                                "version": sonic_version, "asn": 65500 + gi * 16 + r, "port": next_port(),
+                                "backend": True})
+                for pi, node in enumerate(group):
+                    links.append([f"{node}:{nic}", f"{rname}:Ethernet{pi * 4}"])
     return {"name": name, "devices": devices, "links": links}

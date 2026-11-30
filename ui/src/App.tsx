@@ -8,7 +8,7 @@ import { DeviceInspector, EmptyInspector, LinkInspector } from './components/Ins
 import { GeneratorDialog, Modal } from './components/Dialogs'
 import { ReachabilityView } from './components/ReachabilityView'
 import { DevicesView } from './components/DevicesView'
-import { autoLayout, invalidLinks, linkEnds, needsLayout, newDevice, removeDevices, renameDevice } from './topology'
+import { autoLayout, invalidLinks, linkEnds, needsLayout, newDevice, nicName, removeDevices, renameDevice, splitEnd } from './topology'
 
 type Tab = 'design' | 'devices' | 'reach'
 type Toast = { id: number; kind: 'ok' | 'error'; msg: string }
@@ -212,8 +212,25 @@ export default function App() {
     return status?.links.find((l) => (l.a === a && l.b === b) || (l.a === b && l.b === a))
   })()
 
-  const updateDevice = (name: string, d: DeviceSpec) =>
-    setDraft({ ...draft, devices: draft.devices.map((x) => (x.name === name ? d : x)) })
+  const updateDevice = (name: string, d: DeviceSpec) => {
+    const prev = draft.devices.find((x) => x.name === name)
+    let links = draft.links
+    // a NIC renamed in place (same position) keeps its cable
+    const before = (prev?.nics ?? []).map(nicName)
+    const after = (d.nics ?? []).map(nicName)
+    if (prev && before.length === after.length) {
+      const renames = new Map<string, string>(before.map((b, i) => [b, after[i]] as [string, string]).filter(([b, a]) => b !== a))
+      if (renames.size) {
+        links = links.map((l) =>
+          linkEnds(l).map((e) => {
+            const [dn, p] = splitEnd(e)
+            return dn === name && renames.has(p) ? `${dn}:${renames.get(p)}` : e
+          }) as [string, string],
+        )
+      }
+    }
+    setDraft({ ...draft, devices: draft.devices.map((x) => (x.name === name ? d : x)), links })
+  }
 
   const addDevice = (t: DeviceSpec['type']) => {
     const d = newDevice(draft, t, catalog)

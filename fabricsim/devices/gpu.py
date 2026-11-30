@@ -36,13 +36,21 @@ from fastapi.responses import JSONResponse, Response
 from ..common import mac_for, uuid_for
 from .base import Device
 
-GPU_MODELS = {
-    "H100": ("NVIDIA H100 80GB HBM3", 81559),
-    "H200": ("NVIDIA H200", 143771),
-    "B200": ("NVIDIA B200", 183359),
-    "A100": ("NVIDIA A100-SXM4-80GB", 81920),
-    "MI300X": ("AMD Instinct MI300X", 196592),
-}
+from ..catalog import GPU_CATALOG, NIC_MODELS, NIC_ROLES, nic_profile
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def _speed_mbps(n: dict[str, Any], model: str | None) -> int:
+    if n.get("speed_gbps") is not None:
+        return int(float(n["speed_gbps"]) * 1000)
+    if n.get("speed_mbps") is not None:
+        return int(n["speed_mbps"])
+    if model in NIC_MODELS:
+        return NIC_MODELS[model][0] * 1000
+    return 100000
 
 
 class EndpointDevice(Device):
@@ -51,16 +59,32 @@ class EndpointDevice(Device):
     type = "host"
 
     def reset(self) -> None:
-        nic_specs = self.spec.get("nics") or ["eth0"]
+        nic_specs = self.spec.get("nics")
+        if not nic_specs:
+            nic_specs = nic_profile(self.spec["nic_profile"]) if self.spec.get("nic_profile") else ["eth0"]
         self.nics: dict[str, dict[str, Any]] = {}
-        for n in nic_specs:
+        for i, n in enumerate(nic_specs):
             if isinstance(n, str):
                 n = {"name": n}
-            self.nics[n["name"]] = {
-                "name": n["name"],
-                "mac": mac_for(self.name, n["name"]),
-                "speed_mbps": n.get("speed_mbps", 100000),
-                "role": n.get("role", "frontend"),
+            name = str(n.get("name") or "").strip()
+            if not name:
+                raise ConfigError(f"{self.name}: NIC #{i} has no name")
+            if name in self.nics:
+                raise ConfigError(f"{self.name}: duplicate NIC name {name}")
+            role = n.get("role", "frontend")
+            if role not in NIC_ROLES:
+                raise ConfigError(f"{self.name}: NIC {name} has invalid role {role!r} (use {NIC_ROLES})")
+            model = n.get("model")
+            speed = _speed_mbps(n, model)
+            if speed <= 0:
+                raise ConfigError(f"{self.name}: NIC {name} speed must be positive")
+            self.nics[name] = {
+                "name": name,
+                "mac": mac_for(self.name, name),
+                "role": role,
+                "model": model,
+                "speed_mbps": speed,
+                "mtu": int(n.get("mtu", 9000 if role in ("backend", "storage") else 1500)),
                 "address": n.get("address"),
                 "gateway": n.get("gateway"),
                 "vlan": n.get("vlan"),
@@ -70,8 +94,13 @@ class EndpointDevice(Device):
         return {"nics": copy.deepcopy(self.nics)}
 
     def import_state(self, state: dict[str, Any]) -> None:
-        if "nics" in state:
-            self.nics = copy.deepcopy(state["nics"])
+        # Hardware (names, speed, model, role) comes from the topology; only the
+        # host-side IP configuration is carried over, for NICs that still exist.
+        for name, saved in (state.get("nics") or {}).items():
+            if name in self.nics:
+                for k in ("address", "gateway", "vlan"):
+                    if k in saved:
+                        self.nics[name][k] = saved[k]
 
     def interfaces(self) -> list[str]:
         return list(self.nics)
@@ -196,12 +225,20 @@ class GpuNode(EndpointDevice):
 
     def reset(self) -> None:
         super().reset()
-        model = self.spec.get("gpu_model", "H100")
-        gname, mem = GPU_MODELS.get(model, (model, 81920))
+        model = str(self.spec.get("gpu_model", "H100"))
+        info = GPU_CATALOG.get(model, {"name": model, "vendor": "NVIDIA", "arch": "custom", "memory_mib": 81920,
+                                       "tdp_w": 700, "per_node": 8, "cpu": ("Intel(R) Xeon(R) Platinum 8480+", 2, 56)})
+        count = int(self.spec.get("gpus", info["per_node"]))
+        if not 0 <= count <= 72:
+            raise ConfigError(f"{self.name}: gpus must be between 0 and 72")
         self.gpu_model = model
+        self.gpu_info = info
+        mem = int(self.spec.get("gpu_memory_mib", info["memory_mib"]))
         self.gpus = [{
             "index": i,
-            "name": gname,
+            "name": info["name"],
+            "vendor": info["vendor"],
+            "architecture": info["arch"],
             "uuid": "GPU-" + uuid_for(self.name, "gpu", str(i)),
             "serial": f"{self.serial}{i:02d}",
             "pci_bus_id": f"0000:{0x18 + i * 0x10:02X}:00.0",
@@ -209,11 +246,13 @@ class GpuNode(EndpointDevice):
             "memory_used_mib": 0,
             "utilization_pct": 0,
             "temperature_c": 34,
-            "power_draw_w": 70.0,
-        } for i in range(int(self.spec.get("gpus", 8)))]
-        self.cpu_model = self.spec.get("cpu_model", "Intel(R) Xeon(R) Platinum 8480+")
-        self.cpu_sockets = int(self.spec.get("cpu_sockets", 2))
-        self.cpu_cores = int(self.spec.get("cpu_cores", 56))
+            "power_limit_w": info["tdp_w"],
+            "power_draw_w": round(info["tdp_w"] * 0.1, 1),
+        } for i in range(count)]
+        cpu_model, cpu_sockets, cpu_cores = info["cpu"]
+        self.cpu_model = self.spec.get("cpu_model", cpu_model)
+        self.cpu_sockets = int(self.spec.get("cpu_sockets", cpu_sockets))
+        self.cpu_cores = int(self.spec.get("cpu_cores", cpu_cores))
         self.memory_gib = int(self.spec.get("memory_gib", 2048))
         self.power_state = "On" if str(self.spec.get("power", "on")).lower() == "on" else "Off"
         self.boot = {"BootSourceOverrideEnabled": "Disabled", "BootSourceOverrideTarget": "None",
@@ -249,7 +288,11 @@ class GpuNode(EndpointDevice):
 
     def agent_info(self) -> dict[str, Any]:
         return {"hostname": self.name, "os": self.os["image"], "gpus": len(self.gpus),
-                "gpu_model": self.gpu_model, "driver_version": "550.90.07", "cuda_version": "12.4"}
+                "gpu_model": self.gpu_model, "gpu_name": self.gpu_info["name"],
+                **({"driver_version": "6.10.5", "rocm_version": "6.3.1"} if self.gpu_info["vendor"] == "AMD"
+                   else {"driver_version": "570.124.06", "cuda_version": "12.8"}),
+                "cpu_model": self.cpu_model, "cpu_sockets": self.cpu_sockets, "cpu_cores": self.cpu_cores,
+                "memory_gib": self.memory_gib}
 
     # ---- power / boot ----------------------------------------------------
     def reset_action(self, reset_type: str) -> None:
@@ -294,7 +337,7 @@ class GpuNode(EndpointDevice):
             "Name": self.name,
             "HostName": self.name,
             "Manufacturer": self.spec.get("manufacturer", "Supermicro"),
-            "Model": self.spec.get("model", "SYS-821GE-TNHR"),
+            "Model": self.spec.get("model") or self.gpu_info.get("server", "SYS-821GE-TNHR"),
             "SerialNumber": self.serial,
             "UUID": uuid_for(self.name, "system"),
             "PowerState": self.power_state,
@@ -331,7 +374,8 @@ class GpuNode(EndpointDevice):
             return dict(base, **{"@odata.id": f"/redfish/v1/Systems/1/Processors/{pid}", "Id": pid, "Name": pid,
                                  "ProcessorType": "GPU", "Model": g["name"], "SerialNumber": g["serial"],
                                  "UUID": g["uuid"].removeprefix("GPU-"),
-                                 "Manufacturer": "AMD" if "AMD" in g["name"] else "NVIDIA Corporation",
+                                 "Manufacturer": "Advanced Micro Devices, Inc." if g["vendor"] == "AMD" else "NVIDIA Corporation",
+                                 "ProcessorArchitecture": "GPU", "MaxTDPWatts": g["power_limit_w"],
                                  "MemorySummary": {"TotalMemorySizeMiB": g["memory_total_mib"]}})
         return None
 
@@ -342,6 +386,8 @@ class GpuNode(EndpointDevice):
         return {"@odata.id": f"/redfish/v1/Systems/1/EthernetInterfaces/{nic}",
                 "@odata.type": "#EthernetInterface.v1_9_0.EthernetInterface", "Id": nic, "Name": nic,
                 "MACAddress": n["mac"], "PermanentMACAddress": n["mac"], "SpeedMbps": n["speed_mbps"],
+                "MTUSize": n["mtu"], "Description": f"{n.get('model') or 'NIC'} ({n['role']})",
+                "Oem": {"FabricSim": {"Role": n["role"], "Model": n.get("model")}},
                 "LinkStatus": "LinkUp" if self.port_oper_up(nic) else "LinkDown",
                 "Status": {"State": "Enabled", "Health": "OK"}}
 
@@ -504,6 +550,10 @@ class GpuNode(EndpointDevice):
 
     def summary(self) -> dict[str, Any]:
         s = super().summary()
-        s.update(bmc_firmware=self.spec.get("bmc_firmware", "1.02.10"), power_state=self.power_state, os=self.os["image"], os_state=self.os_state(),
-                 gpus=len(self.gpus), gpu_model=self.gpu_model, nics=list(self.nics.values()))
+        s.update(bmc_firmware=self.spec.get("bmc_firmware", "1.02.10"), power_state=self.power_state,
+                 os=self.os["image"], os_state=self.os_state(),
+                 gpus=len(self.gpus), gpu_model=self.gpu_model, gpu_name=self.gpu_info["name"],
+                 gpu_memory_mib=self.gpus[0]["memory_total_mib"] if self.gpus else 0,
+                 cpu_model=self.cpu_model, cpu_sockets=self.cpu_sockets, cpu_cores=self.cpu_cores,
+                 memory_gib=self.memory_gib, nics=list(self.nics.values()))
         return s

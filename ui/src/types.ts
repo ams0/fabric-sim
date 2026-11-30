@@ -1,7 +1,14 @@
 export type DeviceType = 'sonic' | 'srx' | 'gpu_node' | 'host'
 
+export type NicRole = 'frontend' | 'backend' | 'storage' | 'management'
+
 export interface NicSpec {
   name: string
+  role?: NicRole
+  model?: string | null
+  speed_gbps?: number
+  speed_mbps?: number
+  mtu?: number
   address?: string | null
   gateway?: string | null
   vlan?: number | null
@@ -26,6 +33,12 @@ export interface DeviceSpec {
   os?: string
   power?: string
   bmc_firmware?: string
+  cpu_model?: string
+  cpu_sockets?: number
+  cpu_cores?: number
+  memory_gib?: number
+  nic_profile?: string
+  backend?: boolean
   nics?: (string | NicSpec)[]
   auth?: { username?: string; password?: string; enabled?: boolean }
   [k: string]: unknown
@@ -53,14 +66,30 @@ export interface Catalog {
     srx: { label: string; models: Record<string, string[]>; versions: string[]; defaults: Record<string, unknown> }
     gpu_node: {
       label: string
-      gpu_models: string[]
+      gpu_models: Record<string, GpuModelInfo>
       server_models: string[]
+      nic_models: Record<string, number[]>
+      nic_roles: NicRole[]
+      nic_profiles: Record<string, { label: string; nics: NicSpec[] }>
       os_images: string[]
       bmc_firmware: string[]
       defaults: Record<string, unknown>
     }
     host: { label: string; defaults: Record<string, unknown> }
   }
+}
+
+export interface GpuModelInfo {
+  name: string
+  vendor: string
+  arch: string
+  memory_mib: number
+  tdp_w: number
+  per_node: number
+  server: string
+  cpu_model: string
+  cpu_sockets: number
+  cpu_cores: number
 }
 
 export interface IfStatus {
@@ -90,6 +119,8 @@ export interface DeviceStatus {
   os_state?: string
   gpus?: number
   gpu_model?: string
+  gpu_name?: string
+  gpu_memory_mib?: number
   uncommitted_changes?: boolean
   nics?: NicSpec[]
 }

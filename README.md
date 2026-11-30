@@ -27,7 +27,33 @@ python examples/tenant_isolation.py             # onboard 2 tenants, print reach
 pytest
 ```
 
-Or with Docker, which builds the UI for you: `docker build -t fabric-sim . && docker run -p 8080:8080 -p 9001-9300:9001-9300 fabric-sim`
+### Container image
+
+CI publishes a ready-to-run image (UI, control API and all device simulators) to GitHub Container
+Registry for `linux/amd64` and `linux/arm64`:
+
+```bash
+docker login ghcr.io            # the package is private while the repo is private (use a PAT with read:packages)
+docker run --rm -p 8080:8080 -p 9001-9300:9001-9300 ghcr.io/ams0/fabric-sim:latest
+# your own topology:
+docker run --rm -p 8080:8080 -p 9001-9300:9001-9300 -v $PWD/pod.yaml:/app/pod.yaml \
+  ghcr.io/ams0/fabric-sim:latest serve pod.yaml --host 0.0.0.0
+```
+
+Tags: `latest` (default branch), `sha-<short>`, and `X.Y.Z` / `X.Y` for `vX.Y.Z` git tags.
+To build it locally, run `docker build -t fabric-sim .`.
+
+### CI
+
+`.github/workflows/ci.yml` runs on every push and PR:
+* pytest on Python 3.11, 3.12 and 3.13
+* a UI typecheck and build
+* an end-to-end job that starts the simulator, onboards tenants through the vendor APIs, asserts
+  isolation, checks each device's own port, and hot-applies a generated B300 pod
+
+`.github/workflows/docker.yml` builds the image and smoke-tests the container (healthcheck, UI,
+Redfish, tenant example inside the container). It pushes to GHCR only from the default branch
+and from `v*` tags.
 
 ## Web UI
 
@@ -175,10 +201,44 @@ See `topologies/default.yaml`. Device fields are `name`, `type` (`sonic|srx|gpu_
 * **sonic:** `hwsku` (sets the port count and speed), `version`, `role`, `ports`, `asn`,
   `loopback`, `config_db` (initial overlay)
 * **srx:** `model` (sets the interface list), `version`, `interfaces`, `initial_config` (set commands)
-* **gpu_node:** `gpus`, `gpu_model`, `model`, `nics`, `power`, `os`, `bmc_firmware`,
-  `provision_seconds`
+* **gpu_node:**
+  * GPUs: `gpu_model` and `gpus` (count), with `gpu_memory_mib` as an override
+  * compute: `model` (server), `cpu_model`, `cpu_sockets`, `cpu_cores`, `memory_gib`
+  * NICs: `nics`, or a `nic_profile` preset
+  * other: `power`, `os`, `bmc_firmware`, `provision_seconds`
 
 Extra keys such as `ui: {x, y}` (canvas position) are ignored by the simulator.
+
+### GPU node hardware
+`gpu_model` selects from a catalog: A100, H100, H200, B200, B300, GB200, GB300, L40S,
+RTX-PRO-6000, MI300X, MI325X and MI355X. The catalog sets the GPU name and memory as
+`nvidia-smi`/`amd-smi` would report them, plus TDP and the default GPU count per node. It also
+sets a typical server model and CPU, and any of these can be overridden per node. All of this
+shows up in Redfish (`Processors`, `ProcessorType: GPU`), `/agent/v1/gpus` and `/agent/v1/info`.
+
+Each NIC has a `name`, a `role` (`frontend|backend|storage|management`), a `model`
+(ConnectX-7/8, BlueField-3, Thor2, Pollara, E810…), `speed_gbps` and `mtu`. The model sets a
+default speed, and these appear in Redfish `EthernetInterfaces`. Presets are available via
+`nic_profile`: `frontend-only`, `hgx-8rail-400g`, `hgx-8rail-400g-storage`, `hgx-8rail-800g`,
+`gb200-4rail`, `gb300-4rail-800g` and `amd-8rail-400g`.
+
+```yaml
+- name: gpu01
+  type: gpu_node
+  gpu_model: B300
+  gpus: 8
+  nics:
+    - {name: eth0,  role: frontend, model: BlueField-3 B3220, speed_gbps: 200}
+    - {name: rdma0, role: backend,  model: ConnectX-8 SuperNIC, speed_gbps: 800}
+    # ...
+```
+
+The generator can add a **rail-optimised backend fabric**: backend NIC *i* of every node is
+cabled to rail switch *i*. Nodes are split into groups when a rail switch runs out of ports.
+
+```bash
+fabric-sim generate --leaves 4 --gpus-per-leaf 8 --gpu-model B300 --nic-profile hgx-8rail-800g --backend-fabric
+```
 
 Links are written as `[devA:port, devB:port]`. `defaults: {<type>: {...}}` applies settings to
 every device of a type.
@@ -186,5 +246,5 @@ every device of a type.
 ## Roadmap ideas
 * gNMI for SONiC and NETCONF over SSH for SRX (PyEZ / ncclient compatibility)
 * PortChannel/LAG and MCLAG, a BGP EVPN route view, source NAT on SRX
-* Backend RDMA fabric (rail-optimised topology, RoCE QoS/PFC config) and InfiniBand (UFM API)
+* RoCE QoS/PFC/ECN config on rail switches, backend reachability checks, and InfiniBand (UFM API)
 * Persistent state file, and a UI view for SONiC/SRX configuration diffs

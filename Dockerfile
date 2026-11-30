@@ -1,16 +1,29 @@
-FROM node:22-slim AS ui
+ARG NODE_IMAGE=node:22-slim
+ARG PYTHON_IMAGE=python:3.12-slim
+
+FROM ${NODE_IMAGE} AS ui
 WORKDIR /src/ui
 COPY ui/package.json ui/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY ui/ ./
 RUN npm run build
 
-FROM python:3.12-slim
+FROM ${PYTHON_IMAGE}
+LABEL org.opencontainers.image.title="fabric-sim" \
+      org.opencontainers.image.description="Simulated SONiC switches, SRX firewalls and GPU nodes with web UI" \
+      org.opencontainers.image.source="https://github.com/ams0/fabric-sim"
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY fabricsim ./fabricsim
 COPY --from=ui /src/fabricsim/ui_dist ./fabricsim/ui_dist
+RUN pip install --no-cache-dir . && useradd --create-home --uid 10001 sim
 COPY topologies ./topologies
-RUN pip install --no-cache-dir .
+COPY examples ./examples
+USER sim
+# 8080 = UI + control API; 9001-9300 = per-device vendor APIs (as set in the topology)
 EXPOSE 8080 9001-9300
-CMD ["fabric-sim", "serve", "topologies/default.yaml", "--host", "0.0.0.0"]
+HEALTHCHECK --interval=15s --timeout=3s --start-period=10s \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/sim/status', timeout=2)"
+ENTRYPOINT ["fabric-sim"]
+CMD ["serve", "topologies/default.yaml", "--host", "0.0.0.0"]

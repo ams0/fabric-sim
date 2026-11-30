@@ -1,5 +1,5 @@
 // Pure helpers for editing a topology spec.
-import type { Catalog, DeviceSpec, DeviceType, LinkSpec, LinkTuple, TopologySpec } from './types'
+import type { Catalog, DeviceSpec, DeviceType, LinkSpec, LinkTuple, NicSpec, TopologySpec } from './types'
 
 export const TYPE_LABEL: Record<DeviceType, string> = {
   sonic: 'SONiC switch',
@@ -29,7 +29,29 @@ export function interfacesFor(d: DeviceSpec, cat: Catalog | null): string[] {
   if (d.type === 'srx') {
     return d.interfaces ?? cat?.types.srx.models[d.model ?? 'SRX4600'] ?? []
   }
+  if (!d.nics?.length && d.nic_profile) {
+    return (cat?.types.gpu_node.nic_profiles[d.nic_profile]?.nics ?? []).map(nicName)
+  }
   return (d.nics ?? ['eth0']).map(nicName)
+}
+
+export function nicSpeedGbps(n: string | NicSpec, cat: Catalog | null): number | undefined {
+  if (typeof n === 'string') return undefined
+  if (n.speed_gbps) return n.speed_gbps
+  if (n.speed_mbps) return n.speed_mbps / 1000
+  return n.model ? cat?.types.gpu_node.nic_models[n.model]?.[0] : undefined
+}
+
+/** e.g. "1×200G + 8×800G" */
+export function nicSummary(d: DeviceSpec, cat: Catalog | null): string {
+  const nics = d.nics?.length ? d.nics : d.nic_profile ? cat?.types.gpu_node.nic_profiles[d.nic_profile]?.nics ?? [] : []
+  const groups = new Map<string, number>()
+  for (const n of nics) {
+    const sp = nicSpeedGbps(n, cat)
+    const k = sp ? `${sp}G` : 'NIC'
+    groups.set(k, (groups.get(k) ?? 0) + 1)
+  }
+  return [...groups].map(([k, c]) => `${c}×${k}`).join(' + ')
 }
 
 export function usedPorts(spec: TopologySpec, device: string, exceptLink?: number): Set<string> {
@@ -124,8 +146,10 @@ export function deviceSubtitle(d: DeviceSpec): string {
       return `${d.hwsku ?? 'Accton-AS9726-32D'} · ${d.version ?? '202405'}`
     case 'srx':
       return `${d.model ?? 'SRX4600'} · ${d.version ?? '23.4R1.10'}`
-    case 'gpu_node':
-      return `${d.gpus ?? 8}× ${d.gpu_model ?? 'H100'}`
+    case 'gpu_node': {
+      const n = d.nics?.length ?? 0
+      return `${d.gpus ?? 8}× ${d.gpu_model ?? 'H100'}${n > 1 ? ` · ${n} NICs` : ''}`
+    }
     default: {
       const n = (d.nics ?? [])[0]
       return typeof n === 'object' && n?.address ? n.address : 'endpoint'
@@ -146,8 +170,10 @@ export function autoLayout(spec: TopologySpec): TopologySpec {
   }
   const byName = new Map(spec.devices.map((d) => [d.name, d]))
   const isSpine = (d: DeviceSpec) => d.type === 'sonic' && (d.role === 'SpineRouter' || /spine/i.test(d.name))
+  const isRail = (d: DeviceSpec) => d.type === 'sonic' && (d.backend === true || /^rail/i.test(d.name))
   const spines = spec.devices.filter(isSpine)
-  const leaves = spec.devices.filter((d) => d.type === 'sonic' && !isSpine(d))
+  const leaves = spec.devices.filter((d) => d.type === 'sonic' && !isSpine(d) && !isRail(d))
+  const rails = spec.devices.filter(isRail)
   const fws = spec.devices.filter((d) => d.type === 'srx')
   const pos = new Map<string, { x: number; y: number }>()
   const placed = new Set<string>()
@@ -181,10 +207,15 @@ export function autoLayout(spec: TopologySpec): TopologySpec {
     })
     fx += NODE_W + 80
   })
+  // backend rail switches below the servers
+  const maxServerY = Math.max(400, ...[...pos.values()].map((p) => p.y))
+  const railGap = rails.length > 1 ? Math.max(NODE_W + 20, (x - 40) / rails.length) : 0
+  rails.forEach((r, i) => pos.set(r.name, { x: i * railGap, y: maxServerY + 200 }))
   let ox = 0
+  const restY = maxServerY + (rails.length ? 380 : 220)
   for (const d of spec.devices) {
     if (!pos.has(d.name)) {
-      pos.set(d.name, { x: ox, y: 620 })
+      pos.set(d.name, { x: ox, y: restY })
       ox += GPU_W + 30
     }
   }

@@ -29,7 +29,10 @@ export interface GenParams {
   srx_model: string
   junos_version: string
   gpu_model: string
-  gpus_per_node: number
+  gpus_per_node: number | null
+  nic_profile: string
+  backend_fabric: boolean
+  rail_hwsku: string
 }
 
 export function GeneratorDialog({ catalog, onClose, onGenerate }: {
@@ -40,15 +43,20 @@ export function GeneratorDialog({ catalog, onClose, onGenerate }: {
   const [p, setP] = useState<GenParams>({
     name: 'gpu-pod', spines: 2, leaves: 4, gpus_per_leaf: 4, firewalls: 1, border_leaves: 1, internet: true,
     spine_hwsku: 'Accton-AS9726-32D', leaf_hwsku: 'Accton-AS9726-32D', sonic_version: '202405',
-    srx_model: 'SRX4600', junos_version: '23.4R1.10', gpu_model: 'H100', gpus_per_node: 8,
+    srx_model: 'SRX4600', junos_version: '23.4R1.10', gpu_model: 'H100', gpus_per_node: null,
+    nic_profile: 'frontend-only', backend_fabric: false, rail_hwsku: 'Mellanox-SN5600-O64',
   })
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const n = (k: keyof GenParams) => (e: React.ChangeEvent<HTMLInputElement>) => setP({ ...p, [k]: Number(e.target.value) })
   const s = (k: keyof GenParams) => (e: React.ChangeEvent<HTMLSelectElement | HTMLInputElement>) => setP({ ...p, [k]: e.target.value })
   const t = catalog.types
-  const total = p.spines + p.leaves + p.firewalls
+  const perNode = p.gpus_per_node ?? t.gpu_node.gpu_models[p.gpu_model]?.per_node ?? 8
+  const profile = t.gpu_node.nic_profiles[p.nic_profile]?.nics ?? []
+  const rails = p.backend_fabric ? profile.filter((x) => x.role === 'backend').length : 0
   const nodes = p.leaves * p.gpus_per_leaf
+  const railGroups = rails ? Math.ceil(nodes / (t.sonic.hwskus[p.rail_hwsku]?.ports ?? 64)) : 0
+  const total = p.spines + p.leaves + p.firewalls + rails * railGroups
 
   const submit = async () => {
     setBusy(true)
@@ -83,13 +91,26 @@ export function GeneratorDialog({ catalog, onClose, onGenerate }: {
         <label className="field"><span className="field-label">Junos version</span>
           <select value={p.junos_version} onChange={s('junos_version')}>{t.srx.versions.map((k) => <option key={k}>{k}</option>)}</select></label>
         <label className="field"><span className="field-label">GPU model</span>
-          <select value={p.gpu_model} onChange={s('gpu_model')}>{t.gpu_node.gpu_models.map((k) => <option key={k}>{k}</option>)}</select></label>
-        <label className="field"><span className="field-label">GPUs per node</span><input type="number" min={0} value={p.gpus_per_node} onChange={n('gpus_per_node')} /></label>
+          <select value={p.gpu_model} onChange={s('gpu_model')}>{Object.keys(t.gpu_node.gpu_models).map((k) => <option key={k}>{k}</option>)}</select></label>
+        <label className="field"><span className="field-label">GPUs per node</span>
+          <input type="number" min={0} value={p.gpus_per_node ?? ''} placeholder={String(t.gpu_node.gpu_models[p.gpu_model]?.per_node ?? 8)}
+                 onChange={(e) => setP({ ...p, gpus_per_node: e.target.value === '' ? null : Number(e.target.value) })} /></label>
+        <label className="field span2"><span className="field-label">NIC layout per node</span>
+          <select value={p.nic_profile} onChange={s('nic_profile')}>
+            {Object.entries(t.gpu_node.nic_profiles).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+          </select></label>
+        <label className="field check"><input type="checkbox" checked={p.backend_fabric} disabled={!profile.some((x) => x.role === 'backend')}
+               onChange={(e) => setP({ ...p, backend_fabric: e.target.checked })} /> Rail-optimised backend fabric</label>
+        {p.backend_fabric && (
+          <label className="field"><span className="field-label">Rail switch SKU</span>
+            <select value={p.rail_hwsku} onChange={s('rail_hwsku')}>{Object.keys(t.sonic.hwskus).map((k) => <option key={k}>{k}</option>)}</select></label>
+        )}
         <label className="field check"><input type="checkbox" checked={p.internet} onChange={(e) => setP({ ...p, internet: e.target.checked })} /> Internet host behind each firewall</label>
       </div>
       <div className="gen-summary">
-        <b>{total}</b> network devices · <b>{nodes}</b> GPU nodes · <b>{nodes * p.gpus_per_node}</b> GPUs ·{' '}
-        <b>{p.leaves * p.spines + nodes + p.firewalls * (p.border_leaves + (p.internet ? 1 : 0))}</b> cables
+        <b>{total}</b> network devices · <b>{nodes}</b> GPU nodes · <b>{nodes * perNode}</b> GPUs ·{' '}
+        <b>{p.leaves * p.spines + nodes + nodes * rails + p.firewalls * (p.border_leaves + (p.internet ? 1 : 0))}</b> cables
+        {rails > 0 && <> · <b>{rails * railGroups}</b> rail switches</>}
       </div>
       {err && <div className="banner error">{err}</div>}
       <div className="btn-row end">

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
-import type { Catalog, DeviceSpec, DeviceStatus, LinkStatus, NicSpec, TopologySpec } from '../types'
+import type { Catalog, DeviceSpec, DeviceStatus, LinkStatus, NicRole, NicSpec, TopologySpec } from '../types'
 import { DeviceIcon } from './DeviceNode'
-import { freePorts, interfacesFor, linkEnds, nicName, splitEnd, TYPE_LABEL } from '../topology'
+import { freePorts, interfacesFor, linkEnds, nicSpeedGbps, splitEnd, TYPE_LABEL } from '../topology'
 
 function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
   return (
@@ -145,39 +145,71 @@ export function DeviceInspector(p: DeviceProps) {
         </section>
       )}
 
-      {d.type === 'gpu_node' && cat && (
-        <section>
-          <h3>GPU server</h3>
-          <div className="row2">
-            <Field label="GPU model">
-              <Select value={d.gpu_model ?? 'H100'} options={cat.gpu_node.gpu_models} onChange={(v) => set({ gpu_model: v })} />
+      {d.type === 'gpu_node' && cat && (() => {
+        const g = cat.gpu_node
+        const info = g.gpu_models[d.gpu_model ?? 'H100']
+        const pickModel = (m: string) => {
+          const i = g.gpu_models[m]
+          // switching GPU model resets platform defaults (count, server, CPU) to the catalog values
+          set({ gpu_model: m, gpus: i?.per_node ?? d.gpus, model: i?.server ?? d.model,
+                cpu_model: undefined, cpu_sockets: undefined, cpu_cores: undefined })
+        }
+        return (
+          <section>
+            <h3>GPUs</h3>
+            <div className="row2">
+              <Field label="GPU model">
+                <select value={d.gpu_model ?? 'H100'} onChange={(e) => pickModel(e.target.value)}>
+                  {Object.entries(g.gpu_models).map(([k, v]) => (
+                    <option key={k} value={k}>{k} · {Math.round(v.memory_mib / 1024)} GB · {v.vendor}</option>
+                  ))}
+                  {d.gpu_model && !g.gpu_models[d.gpu_model] && <option value={d.gpu_model}>{d.gpu_model} (custom)</option>}
+                </select>
+              </Field>
+              <Field label="GPUs per node">
+                <Text type="number" value={d.gpus ?? info?.per_node ?? 8} onChange={(v) => set({ gpus: num(v) })} />
+              </Field>
+            </div>
+            {info && (
+              <p className="spec-line">
+                {info.name} · {info.arch} · {Math.round(info.memory_mib / 1024)} GB · {info.tdp_w} W ·{' '}
+                <b>{((d.gpus ?? info.per_node) * info.memory_mib / 1024 / 1024).toFixed(2)} TB</b> GPU memory per node
+              </p>
+            )}
+            <h3>Server</h3>
+            <Field label="Server model">
+              <Select value={String(d.model ?? info?.server ?? g.server_models[0])} options={g.server_models}
+                      onChange={(v) => set({ model: v })} />
             </Field>
-            <Field label="GPUs">
-              <Text type="number" value={d.gpus ?? 8} onChange={(v) => set({ gpus: num(v) })} />
+            <Field label="CPU model">
+              <Text value={d.cpu_model} placeholder={info?.cpu_model} onChange={(v) => set({ cpu_model: v || undefined })} />
             </Field>
-          </div>
-          <Field label="Server model">
-            <Select value={String(d.model ?? cat.gpu_node.server_models[0])} options={cat.gpu_node.server_models}
-                    onChange={(v) => set({ model: v })} />
-          </Field>
-          <div className="row2">
-            <Field label="OS image">
-              <Select value={d.os ?? 'ubuntu-22.04'} options={cat.gpu_node.os_images} onChange={(v) => set({ os: v })} />
+            <div className="row3">
+              <Field label="Sockets">
+                <Text type="number" value={d.cpu_sockets} placeholder={String(info?.cpu_sockets ?? 2)} onChange={(v) => set({ cpu_sockets: num(v) })} />
+              </Field>
+              <Field label="Cores/socket">
+                <Text type="number" value={d.cpu_cores} placeholder={String(info?.cpu_cores ?? 56)} onChange={(v) => set({ cpu_cores: num(v) })} />
+              </Field>
+              <Field label="RAM (GiB)">
+                <Text type="number" value={d.memory_gib} placeholder="2048" onChange={(v) => set({ memory_gib: num(v) })} />
+              </Field>
+            </div>
+            <div className="row2">
+              <Field label="OS image">
+                <Select value={d.os ?? 'ubuntu-22.04'} options={g.os_images} onChange={(v) => set({ os: v })} />
+              </Field>
+              <Field label="BMC firmware">
+                <Select value={d.bmc_firmware ?? '1.02.10'} options={g.bmc_firmware} onChange={(v) => set({ bmc_firmware: v })} />
+              </Field>
+            </div>
+            <Field label="Initial power">
+              <Select value={d.power ?? 'on'} options={['on', 'off']} onChange={(v) => set({ power: v })} />
             </Field>
-            <Field label="BMC firmware">
-              <Select value={d.bmc_firmware ?? '1.02.10'} options={cat.gpu_node.bmc_firmware}
-                      onChange={(v) => set({ bmc_firmware: v })} />
-            </Field>
-          </div>
-          <Field label="Initial power">
-            <Select value={d.power ?? 'on'} options={['on', 'off']} onChange={(v) => set({ power: v })} />
-          </Field>
-          <Field label="NICs" hint="Comma separated, e.g. eth0, ens1f0np0">
-            <Text value={(d.nics ?? ['eth0']).map(nicName).join(', ')}
-                  onChange={(v) => set({ nics: v.split(',').map((s) => s.trim()).filter(Boolean) })} />
-          </Field>
-        </section>
-      )}
+            <NicEditor device={d} catalog={catalog!} onChange={(nics) => set({ nics, nic_profile: undefined })} />
+          </section>
+        )
+      })()}
 
       {d.type === 'host' && (
         <section>
@@ -293,6 +325,67 @@ interface LinkProps {
   onChange: (ends: [string, string]) => void
   onDelete: () => void
   onToggle: (up: boolean) => void
+}
+
+function NicEditor({ device: d, catalog, onChange }: {
+  device: DeviceSpec
+  catalog: Catalog
+  onChange: (nics: NicSpec[]) => void
+}) {
+  const g = catalog.types.gpu_node
+  const current: NicSpec[] = (d.nics?.length ? d.nics : d.nic_profile ? g.nic_profiles[d.nic_profile]?.nics ?? [] : ['eth0'])
+    .map((n) => (typeof n === 'string' ? { name: n, role: 'frontend' as NicRole } : n))
+  const upd = (i: number, patch: Partial<NicSpec>) => onChange(current.map((n, j) => (j === i ? { ...n, ...patch } : n)))
+  const nextName = (role: NicRole) => {
+    const prefix = { frontend: 'eth', backend: 'rdma', storage: 'stor', management: 'mgmt' }[role]
+    const names = new Set(current.map((n) => n.name))
+    let i = 0
+    while (names.has(`${prefix}${i}`)) i++
+    return `${prefix}${i}`
+  }
+  const total = current.reduce((acc, n) => acc + (nicSpeedGbps(n, catalog) ?? 0), 0)
+  return (
+    <div className="nic-editor">
+      <div className="nic-head">
+        <h3>NICs <span className="muted">({current.length} · {total >= 1000 ? `${(total / 1000).toFixed(1)} Tb/s` : `${total} Gb/s`})</span></h3>
+        <select className="preset" value="" onChange={(e) => e.target.value && onChange(structuredClone(g.nic_profiles[e.target.value].nics))}>
+          <option value="">Apply preset…</option>
+          {Object.entries(g.nic_profiles).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+        </select>
+      </div>
+      <div className="nic-table">
+        <div className="nic-tr head"><span>Name</span><span>Role</span><span>Model</span><span>Gb/s</span><span /></div>
+        {current.map((n, i) => {
+          const speeds = (n.model && g.nic_models[n.model]) || [800, 400, 200, 100, 50, 25, 10]
+          const sp = nicSpeedGbps(n, catalog) ?? speeds[0]
+          return (
+            <div key={i} className="nic-tr">
+              <input value={n.name} aria-label="NIC name" onChange={(e) => upd(i, { name: e.target.value.trim() })} />
+              <select value={n.role ?? 'frontend'} aria-label="NIC role" onChange={(e) => upd(i, { role: e.target.value as NicRole })}>
+                {g.nic_roles.map((r) => <option key={r}>{r}</option>)}
+              </select>
+              <select value={n.model ?? ''} aria-label="NIC model"
+                      onChange={(e) => upd(i, { model: e.target.value || null, speed_gbps: g.nic_models[e.target.value]?.[0] ?? n.speed_gbps, speed_mbps: undefined })}>
+                <option value="">generic</option>
+                {Object.keys(g.nic_models).map((m) => <option key={m}>{m}</option>)}
+              </select>
+              <select value={sp} aria-label="NIC speed" onChange={(e) => upd(i, { speed_gbps: Number(e.target.value), speed_mbps: undefined })}>
+                {(speeds.includes(sp) ? speeds : [sp, ...speeds]).map((x) => <option key={x} value={x}>{x}</option>)}
+              </select>
+              <button className="icon-btn" title="Remove NIC" disabled={current.length <= 1}
+                      onClick={() => onChange(current.filter((_, j) => j !== i))}>×</button>
+            </div>
+          )
+        })}
+      </div>
+      <div className="btn-row">
+        <button className="btn small" onClick={() => onChange([...current, { name: nextName('backend'), role: 'backend', model: 'ConnectX-7', speed_gbps: 400 }])}>+ Backend NIC</button>
+        <button className="btn small" onClick={() => onChange([...current, { name: nextName('frontend'), role: 'frontend', model: 'BlueField-3 B3220', speed_gbps: 200 }])}>+ Frontend</button>
+        <button className="btn small" onClick={() => onChange([...current, { name: nextName('storage'), role: 'storage', model: 'BlueField-3 B3220', speed_gbps: 200 }])}>+ Storage</button>
+      </div>
+      <p className="field-hint">Renaming a NIC moves its cable. Removing one leaves the cable flagged as invalid.</p>
+    </div>
+  )
 }
 
 export function LinkInspector(p: LinkProps) {
