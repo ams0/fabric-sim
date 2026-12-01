@@ -115,8 +115,8 @@ jobs:
 
       - name: Smoke test container
         run: |
-          docker run -d --name sim -p 8080:8080 -p 9001-9300:9001-9300 -p 8300-8399:8300-8399 \
-            -p 50050-50199:50050-50199 -p 2200-2240:2200-2240 fabric-sim:release-test
+          # publish only the ports probed below; mapping whole ranges fails when one is busy on the runner
+          docker run -d --name sim -p 8080:8080 -p 9201:9201 -p 8300:8300 -p 50052:50052 -p 2221:2221 fabric-sim:release-test
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/sim/status > /dev/null && break; sleep 1; done
           curl -sf http://127.0.0.1:8080/ui/ | grep -q "Fabric Sim Console"
           curl -sf -u root:0penBmc http://127.0.0.1:9201/redfish/v1/Systems/1 | grep -q PowerState
