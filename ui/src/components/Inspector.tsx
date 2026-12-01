@@ -148,10 +148,17 @@ export function DeviceInspector(p: DeviceProps) {
           <Field label="SSH port" hint={d.type === 'sonic' ? 'SONiC CLI' : d.type === 'srx' ? 'Junos CLI' : 'Linux shell'}>
             <Text type="number" value={d.ssh_port} onChange={(v) => set({ ssh_port: num(v) ?? null })} placeholder="none" />
           </Field>
-          <Field label="Mgmt IP">
+          <Field label="Mgmt IP" hint="Simulated, not reachable">
             <Text value={d.mgmt_ip} onChange={(v) => set({ mgmt_ip: v || undefined })} placeholder="192.168.0.x" />
           </Field>
         </div>
+        {live?.listening?.ssh && (
+          <div className="field">
+            <span className="field-label">Connect</span>
+            <CopyCmd cmd={`ssh -p ${live.listening.ssh} ${live.ssh?.username ?? 'admin'}@${host}`} toast={p.toast} />
+            <span className="field-hint">SSH ports are served on the simulator host, not on the mgmt IP</span>
+          </div>
+        )}
       </section>
 
       {d.type === 'sonic' && cat && (
