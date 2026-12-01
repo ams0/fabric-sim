@@ -34,11 +34,16 @@ Registry for `linux/amd64` and `linux/arm64`:
 
 ```bash
 docker login ghcr.io            # the package is private while the repo is private (use a PAT with read:packages)
-PORTS="-p 8080:8080 -p 9001-9300:9001-9300 -p 8300-8399:8300-8399 -p 50050-50199:50050-50199 -p 2200-2399:2200-2399"
-docker run --rm $PORTS ghcr.io/ams0/fabric-sim:latest
-# your own topology:
-docker run --rm $PORTS -v $PWD/pod.yaml:/app/pod.yaml ghcr.io/ams0/fabric-sim:latest serve pod.yaml --host 0.0.0.0
+docker run --rm -p 8080:8080 -p 9001-9300:9001-9300 -p 8300-8399:8300-8399 \
+  -p 50050-50199:50050-50199 -p 2200-2399:2200-2399 ghcr.io/ams0/fabric-sim:latest
+# your own topology (keep --host 0.0.0.0 when overriding the command):
+docker run --rm -p 8080:8080 -p 9001-9300:9001-9300 -p 8300-8399:8300-8399 \
+  -p 50050-50199:50050-50199 -p 2200-2399:2200-2399 \
+  -v $PWD/pod.yaml:/app/pod.yaml ghcr.io/ams0/fabric-sim:latest serve pod.yaml --host 0.0.0.0
 ```
+
+Device SSH ports are served on the host running the container (`ssh -p 2202 admin@localhost`),
+not on the simulated management IPs, which are not reachable.
 
 Tags: `latest` (default branch), `sha-<short>`, and `X.Y.Z` / `X.Y` for `vX.Y.Z` git tags.
 On Docker Desktop for Mac, publish only the ports your topology uses, as each published port
