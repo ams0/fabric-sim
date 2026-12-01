@@ -1,4 +1,4 @@
-import type { Catalog, MatrixResult, SimStatus, TopologySpec, TraceResult } from './types'
+import type { BgpSession, Catalog, DeviceRouting, MatrixResult, SimStatus, TopologySpec, TraceResult } from './types'
 
 async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, {
@@ -34,6 +34,8 @@ export const api = {
     call('POST', `/sim/devices/${encodeURIComponent(name)}/power`, { action }),
   deviceConfig: (name: string) => call<Record<string, unknown>>('GET', `/sim/devices/${encodeURIComponent(name)}/config`),
   reset: () => call('POST', '/sim/reset'),
+  routing: () => call<{ enabled: boolean; sessions: BgpSession[] }>('GET', '/sim/routing'),
+  deviceRouting: (name: string) => call<DeviceRouting>('GET', `/sim/devices/${encodeURIComponent(name)}/routing`),
   roceQos: (name: string) => call<{ ports: string[] }>('POST', `/sim/devices/${encodeURIComponent(name)}/roce-qos`, {}),
   matrix: (protocol: string, port?: number) =>
     call<MatrixResult>('GET', `/sim/reachability/matrix?protocol=${protocol}${port ? `&port=${port}` : ''}`),

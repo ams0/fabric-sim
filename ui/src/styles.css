@@ -633,3 +633,31 @@ kbd { border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 
   .term-dock { height: 50vh; }
   .term-title { font-size: 0; gap: 0; }
 }
+
+/* ---------- routing ---------- */
+.card-head { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--border-soft); flex-wrap: wrap; }
+.card-head h3 { margin: 0; margin-right: auto; }
+.card-head select { width: 160px; }
+.small-search { width: 220px; height: 32px; box-shadow: none; }
+.small-search input { height: 28px; }
+.rib-card { margin-top: 16px; overflow: auto; }
+.seg.compact { margin: 0; grid-auto-columns: auto; }
+.seg.compact button { padding: 5px 10px; }
+.empty-card { display: flex; gap: 14px; align-items: flex-start; padding: 22px; color: var(--muted); }
+.empty-card b { color: var(--text); }
+.empty-card p { margin: 6px 0 0; line-height: 1.6; }
+.tag-s { font-size: 10px; margin-left: 6px; padding: 1px 6px; border-radius: 99px; background: var(--surface-2); color: var(--text-2); }
+.mono { font-family: var(--mono); }
+.reason { color: var(--error); max-width: 320px; }
+.proto { font-size: 11px; padding: 2px 8px; border-radius: 99px; background: var(--surface-2); color: var(--text-2); }
+.proto.p-bgp { background: var(--accent-soft); color: var(--accent-soft-text); }
+.proto.p-static { background: var(--warm-soft); color: var(--warm-text); }
+.nh-list { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.nh { font-family: var(--mono); font-size: 11px; padding: 2px 7px; border-radius: var(--r-sm); border: 1px solid var(--border); background: var(--surface); }
+.nh.vx { border-style: dashed; border-color: var(--accent-text); }
+.nh.chosen { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.ecmp-badge { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 99px; background: var(--warm-soft); color: var(--warm-text); }
+.ecmp-hop { margin-top: 4px; }
+.vteps { padding: 14px 16px; border-top: 1px solid var(--border-soft); }
+.nat-list { list-style: none; padding: 0; margin: 4px 0 10px; font-size: 12px; line-height: 1.7; }
+.dtable.rib td { padding: 8px 14px; }

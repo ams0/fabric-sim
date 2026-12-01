@@ -69,6 +69,7 @@ def main(argv: list[str] | None = None) -> None:
     g.add_argument("--backend-fabric", action="store_true", help="add rail-optimised backend switches")
     g.add_argument("--roce-qos", action="store_true", help="pre-load lossless RoCE QoS on rail switches + NICs")
     g.add_argument("--dual-homed", action="store_true", help="MCLAG leaf pairs with bonded dual-homed nodes")
+    g.add_argument("--bgp-evpn", action="store_true", help="eBGP unnumbered underlay + EVPN overlay on the leaves")
     args = p.parse_args(argv)
 
     if args.cmd == "generate":
@@ -76,7 +77,8 @@ def main(argv: list[str] | None = None) -> None:
                         firewalls=args.firewalls, border_leaves=args.border_leaves, leaf_hwsku=args.leaf_hwsku,
                         spine_hwsku=args.spine_hwsku, sonic_version=args.sonic_version, gpu_model=args.gpu_model,
                         gpus_per_node=args.gpus_per_node, nic_profile_name=args.nic_profile,
-                        backend_fabric=args.backend_fabric, roce_qos=args.roce_qos, dual_homed=args.dual_homed)
+                        backend_fabric=args.backend_fabric, roce_qos=args.roce_qos, dual_homed=args.dual_homed,
+                        bgp_evpn=args.bgp_evpn)
         Simulator(spec)  # validate
         yaml.safe_dump(spec, sys.stdout, sort_keys=False, default_flow_style=None)
         return

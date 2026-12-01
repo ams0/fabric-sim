@@ -86,6 +86,10 @@ class Simulator:
             return None
         return link.b if link.a == (dev, port) else link.a
 
+    def control_plane(self):
+        """BGP/EVPN control-plane state (sessions, RIBs, remote VTEPs), or None if no switch runs BGP."""
+        return self.fabric.model().cp
+
     def lag(self):
         """Current LACP/MCLAG state (computed from config + cabling)."""
         from .lag import compute

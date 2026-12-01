@@ -36,6 +36,7 @@ export interface GenParams {
   rail_hwsku: string
   roce_qos: boolean
   dual_homed: boolean
+  bgp_evpn: boolean
 }
 
 export function GeneratorDialog({ catalog, onClose, onGenerate }: {
@@ -48,7 +49,7 @@ export function GeneratorDialog({ catalog, onClose, onGenerate }: {
     spine_hwsku: 'Accton-AS9726-32D', leaf_hwsku: 'Accton-AS9726-32D', sonic_version: '202405',
     srx_model: 'SRX4600', junos_version: '23.4R1.10', gpu_model: 'H100', gpus_per_node: null,
     nic_profile: 'frontend-only', backend_fabric: false, rail_hwsku: 'Mellanox-SN5600-O64',
-    roce_qos: false, dual_homed: false,
+    roce_qos: false, dual_homed: false, bgp_evpn: false,
   })
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -105,6 +106,8 @@ export function GeneratorDialog({ catalog, onClose, onGenerate }: {
           </select></label>
         <label className="field check"><input type="checkbox" checked={p.backend_fabric} disabled={!profile.some((x) => x.role === 'backend')}
                onChange={(e) => setP({ ...p, backend_fabric: e.target.checked })} /> Rail-optimised backend fabric</label>
+        <label className="field check"><input type="checkbox" checked={p.bgp_evpn} disabled={p.spines === 0}
+               onChange={(e) => setP({ ...p, bgp_evpn: e.target.checked })} /> BGP/EVPN control plane (eBGP unnumbered + EVPN)</label>
         <label className="field check"><input type="checkbox" checked={p.dual_homed}
                onChange={(e) => setP({ ...p, dual_homed: e.target.checked })} /> Dual-homed nodes (MCLAG leaf pairs)</label>
         {p.backend_fabric && (

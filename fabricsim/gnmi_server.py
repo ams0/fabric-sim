@@ -43,6 +43,7 @@ OC_ROOTS = {
     "lacp": ("openconfig-lacp", "oc_lacp"),
     "mclag": ("openconfig-mclag", "oc_mclag"),
     "system": ("openconfig-system", "oc_system"),
+    "network-instances": ("openconfig-network-instance", "oc_network_instances"),
 }
 STATUS_FOR_TAG = {"invalid-value": grpc.StatusCode.INVALID_ARGUMENT,
                   "missing-element": grpc.StatusCode.INVALID_ARGUMENT,

@@ -239,6 +239,109 @@ class SrxFirewall(Device):
         return False
 
     # ---- commit validation ---------------------------------------------
+    # ---- NAT ---------------------------------------------------------------
+    @staticmethod
+    def _addr_range(start: str, end: str | None) -> list[Any]:
+        """Pool/proxy-arp address: a prefix, or 'A to B' range -> list of host addresses (capped)."""
+        net = ipaddress.ip_network(start, strict=False)
+        if end:
+            a = int(net.network_address)
+            b = int(ipaddress.ip_network(end, strict=False).network_address)
+            return [ipaddress.ip_address(x) for x in range(a, min(b, a + 1023) + 1)]
+        if net.num_addresses == 1:
+            return [net.network_address]
+        return list(net.hosts())[:1024] or [net.network_address]
+
+    def nat_pools(self, kind: str, cfg: jc.Tree | None = None) -> dict[str, dict[str, Any]]:
+        cfg = self.committed if cfg is None else cfg
+        pools = {}
+        for name, pcfg in jc.node(cfg, "security", "nat", kind, "pool").items():
+            addrs: list[Any] = []
+            for a, acfg in jc.node(pcfg, "address").items():
+                try:
+                    addrs += self._addr_range(a, jc.value(acfg, "to"))
+                except ValueError:
+                    pass
+            port = jc.value(pcfg, "address", next(iter(jc.node(pcfg, "address")), ""), "port") \
+                if jc.node(pcfg, "address") else None
+            pools[name] = {"addresses": addrs, "port": int(port) if port and port.isdigit() else None}
+        return pools
+
+    def nat_rules(self, kind: str, cfg: jc.Tree | None = None) -> list[dict[str, Any]]:
+        """Ordered NAT rules of one kind (source|destination|static) with their rule-set context."""
+        cfg = self.committed if cfg is None else cfg
+        out = []
+        for rs, rscfg in jc.node(cfg, "security", "nat", kind, "rule-set").items():
+            ctx = {"from_zone": jc.values(rscfg, "from", "zone"), "to_zone": jc.values(rscfg, "to", "zone"),
+                   "from_interface": jc.values(rscfg, "from", "interface")}
+            for rname, r in jc.node(rscfg, "rule").items():
+                m = jc.node(r, "match")
+                then = jc.node(r, "then")
+                rule = {"rule_set": rs, "name": rname, **ctx,
+                        "src": jc.values(m, "source-address") or ["0.0.0.0/0"],
+                        "dst": jc.values(m, "destination-address") or ["0.0.0.0/0"],
+                        "dst_port": jc.value(m, "destination-port"), "action": "off", "pool": None, "prefix": None}
+                body = jc.node(then, f"{kind}-nat")
+                if "off" in body:
+                    rule["action"] = "off"
+                elif "interface" in body:
+                    rule["action"] = "interface"
+                elif "pool" in body:
+                    rule["action"], rule["pool"] = "pool", jc.value(body, "pool")
+                elif "prefix" in body:
+                    rule["action"], rule["prefix"] = "prefix", jc.value(body, "prefix")
+                out.append(rule)
+        return out
+
+    def proxy_arp(self) -> list[tuple[str, Any]]:
+        out = []
+        for unit, ucfg in jc.node(self.committed, "security", "nat", "proxy-arp", "interface").items():
+            for a, acfg in jc.node(ucfg, "address").items():
+                try:
+                    for ip in self._addr_range(a, jc.value(acfg, "to")):
+                        out.append((unit, ip))
+                except ValueError:
+                    pass
+        return out
+
+    def _nat_check(self, cfg: jc.Tree, zones: dict, units: dict) -> list[str]:
+        errs: list[str] = []
+        for kind in ("source", "destination", "static"):
+            pools = self.nat_pools(kind, cfg) if kind != "static" else {}
+            for pname, p in pools.items():
+                if not p["addresses"]:
+                    errs.append(f"nat {kind} pool {pname}: address is mandatory")
+            for r in self.nat_rules(kind, cfg):
+                where = f"nat {kind} rule-set {r['rule_set']} rule {r['name']}"
+                for z in r["from_zone"] + r["to_zone"]:
+                    if z not in zones:
+                        errs.append(f"{where}: zone {z} is not defined")
+                for i in r["from_interface"]:
+                    if i not in units:
+                        errs.append(f"{where}: interface {i} is not configured")
+                if not (r["from_zone"] or r["from_interface"]):
+                    errs.append(f"{where}: rule-set needs 'from zone' or 'from interface'")
+                if kind == "source" and not r["to_zone"]:
+                    errs.append(f"{where}: source NAT rule-set needs 'to zone'")
+                for a in r["src"] + r["dst"] + ([r["prefix"]] if r["prefix"] else []):
+                    try:
+                        ipaddress.ip_network(a, strict=False)
+                    except ValueError:
+                        errs.append(f"{where}: invalid address {a}")
+                if r["action"] == "pool" and r["pool"] not in pools:
+                    errs.append(f"{where}: pool {r['pool']} is not defined")
+                if kind == "static" and r["action"] == "prefix" and r["dst"] and r["prefix"]:
+                    try:
+                        if ipaddress.ip_network(r["dst"][0], strict=False).prefixlen != \
+                                ipaddress.ip_network(r["prefix"], strict=False).prefixlen:
+                            errs.append(f"{where}: static-nat prefix length must match the destination-address")
+                    except ValueError:
+                        pass
+        for unit in jc.node(cfg, "security", "nat", "proxy-arp", "interface"):
+            if unit not in units:
+                errs.append(f"nat proxy-arp: interface {unit} is not configured")
+        return errs
+
     def commit_check(self, cfg: jc.Tree) -> list[str]:
         errs: list[str] = []
         units = {u["name"]: u for u in self.units(cfg)}
@@ -335,6 +438,7 @@ class SrxFirewall(Device):
                             errs.append(f"{where}: application {a} is not defined")
                     if not jc.node(p, "then"):
                         errs.append(f"{where}: 'then' action is mandatory")
+        errs += self._nat_check(cfg, zones, units)
         return errs
 
     # ---- RPC implementations -------------------------------------------
@@ -425,6 +529,31 @@ class SrxFirewall(Device):
                                                      "rt-entry": {"protocol-name": "Static",
                                                                   "nh": [{"to": n} for n in nhs]}})
         return {"route-information": jx({"route-table": [{"table-name": t, "rt": rts} for t, rts in tables.items()]})}
+
+    def _nat_rule_info(self, kind: str) -> list[dict[str, Any]]:
+        info = []
+        for r in self.nat_rules(kind):
+            item = {"rule-name": r["name"], "rule-set-name": r["rule_set"],
+                    "rule-from-context": "zone" if r["from_zone"] else "interface",
+                    "rule-from-context-name": ",".join(r["from_zone"] or r["from_interface"]),
+                    "source-address-range-entry": [{"rule-source-address": a} for a in r["src"]],
+                    "destination-address-range-entry": [{"rule-destination-address": a} for a in r["dst"]],
+                    "rule-action": f"{kind}-nat {r['action']}" + (f" {r['pool'] or r['prefix']}" if r['pool'] or r['prefix'] else "")}
+            if r["to_zone"]:
+                item.update({"rule-to-context": "zone", "rule-to-context-name": ",".join(r["to_zone"])})
+            if r["dst_port"]:
+                item["destination-port"] = r["dst_port"]
+            info.append(item)
+        return info
+
+    def rpc_retrieve_source_nat_rule_information(self, p, body, user):
+        return {"source-nat-rule-detail-information": jx({"source-nat-rule-entry": self._nat_rule_info("source")})}
+
+    def rpc_retrieve_destination_nat_rule_information(self, p, body, user):
+        return {"destination-nat-rule-information": jx({"destination-nat-rule-entry": self._nat_rule_info("destination")})}
+
+    def rpc_retrieve_static_nat_rule_information(self, p, body, user):
+        return {"static-nat-rule-information": jx({"static-nat-rule-entry": self._nat_rule_info("static")})}
 
     def rpc_get_lldp_neighbors_information(self, p, body, user):
         neigh = []

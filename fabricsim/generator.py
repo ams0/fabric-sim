@@ -30,6 +30,7 @@ def generate(
     rail_hwsku: str = "Mellanox-SN5600-O64",
     roce_qos: bool = False,
     dual_homed: bool = False,
+    bgp_evpn: bool = False,
     base_port: int = 9000,
     base_gnmi_port: int = 50050,
     base_netconf_port: int = 8300,
@@ -50,6 +51,10 @@ def generate(
     * ``backend_fabric`` adds rail-optimised backend switches: backend NIC i of
       every node goes to rail switch i. ``roce_qos`` pre-loads the lossless
       RoCE QoS template on rail switches and enables PFC/ECN on backend NICs.
+    * ``bgp_evpn`` pre-loads an EVPN fabric: eBGP unnumbered on every leaf-spine link
+      (spines AS 65000, leaf N AS 65100+N), loopbacks redistributed, l2vpn evpn on all
+      sessions, and a VTEP on each leaf loopback advertising all VNIs. Without it the
+      simulator uses its idealised VXLAN model (VNIs join without a control plane).
     * SONiC switches get a ``gnmi_port``, SRX firewalls a ``netconf_port``, and
       every device an ``ssh_port`` for its CLI.
     """
@@ -183,6 +188,34 @@ def generate(
                 devices.append(rail)
                 for pi, gname in enumerate(rgroup):
                     links.append([f"{gname}:{nic['name']}", f"{rname}:{used[pi]}"])
+    if bgp_evpn and spines:
+        def cfg(name: str) -> dict[str, Any]:
+            return next(d for d in devices if d["name"] == name).setdefault("config_db", {})
+
+        def peer_with(db: dict[str, Any], port: str) -> None:
+            db.setdefault("INTERFACE", {})[port] = {}
+            db.setdefault("BGP_NEIGHBOR", {})[f"default|{port}"] = {"asn": "external", "admin_status": "up"}
+            db.setdefault("BGP_NEIGHBOR_AF", {})[f"default|{port}|ipv4_unicast"] = {"admin_status": "true"}
+            db.setdefault("BGP_NEIGHBOR_AF", {})[f"default|{port}|l2vpn_evpn"] = {"admin_status": "true"}
+
+        for si in range(spines):
+            db = cfg(f"spine{si + 1}")
+            db["BGP_GLOBALS"] = {"default": {"local_asn": "65000", "router_id": f"10.0.0.{si + 1}"}}
+            db["BGP_GLOBALS_AF"] = {"default|ipv4_unicast": {}, "default|l2vpn_evpn": {}}
+            db["ROUTE_REDISTRIBUTE"] = {"default|connected|bgp|ipv4": {}}
+            for li in range(leaves):
+                peer_with(db, eth(li))
+        for li, lname in enumerate(leaf_names):
+            db = cfg(lname)
+            lo = f"10.0.0.{11 + li}"
+            db["BGP_GLOBALS"] = {"default": {"local_asn": str(65101 + li), "router_id": lo}}
+            db["BGP_GLOBALS_AF"] = {"default|ipv4_unicast": {}, "default|l2vpn_evpn": {"advertise-all-vni": "true"}}
+            db["ROUTE_REDISTRIBUTE"] = {"default|connected|bgp|ipv4": {}}
+            db.setdefault("VXLAN_TUNNEL", {})["vtep1"] = {"src_ip": lo}
+            db.setdefault("VXLAN_EVPN_NVO", {})["nvo1"] = {"source_vtep": "vtep1"}
+            for si in range(spines):
+                peer_with(db, eth(leaf_ports - 1 - si))
+
     for d in devices:  # every device gets a CLI over SSH, same host, one port each
         d["ssh_port"] = nxt("ssh")
     return {"name": name, "devices": devices, "links": links}

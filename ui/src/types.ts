@@ -172,6 +172,50 @@ export interface SimStatus {
 export interface TraceHop {
   device: string
   action: string
+  ecmp?: string[]
+  chosen?: string
+}
+
+export interface NatSession {
+  fw: string
+  orig_src: string
+  orig_dst: string
+  orig_port: string | null
+  nat_src: string
+  nat_dst: string
+  nat_port: string | null
+  types: string[]
+}
+
+export interface BgpSession {
+  device: string
+  vrf: string
+  neighbor: string
+  peer: string | null
+  state: string
+  reason: string | null
+  local_asn: number | null
+  remote_asn: number | null
+  type: 'eBGP' | 'iBGP'
+  unnumbered: boolean
+  afs: string[]
+  received: Record<string, number>
+}
+
+export interface RibRoute {
+  prefix: string
+  protocol: 'connected' | 'static' | 'bgp'
+  nexthops: string[]
+  as_path: number[]
+  learned_from: string | null
+  origin: string | null
+}
+
+export interface DeviceRouting {
+  enabled: boolean
+  sessions: BgpSession[]
+  rib: Record<string, RibRoute[]>
+  remote_vteps: Record<string, { device: string; vtep: string }[]>
 }
 
 export interface PathHop {
@@ -199,6 +243,8 @@ export interface TraceResult {
   forward: TraceHop[]
   return: TraceHop[]
   path?: { from: string; to: string; kind: string; hops: PathHop[] }[]
+  nat?: NatSession[]
+  delivered?: { to: string; src: string; dst: string; port: number | null }
   roce?: { lossless: boolean; ecn: boolean; dscp: number; priority: number; checks: RoceCheck[] }
 }
 

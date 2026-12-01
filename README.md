@@ -126,6 +126,8 @@ Both themes use the VOLT palette.
   * Each session is a real SSH session to the device's `ssh_port` (with a pty and resize),
     bridged over a WebSocket and rendered with xterm.js. Devices without an SSH listener fall
     back to the same CLI running in-process.
+* **Routing:** BGP sessions across the fabric with their state and failure reason, plus each
+  switch's routing table per VRF with ECMP next hops, AS paths and EVPN remote VTEPs.
 * **Reachability:** a colour-coded all-pairs matrix for ICMP, TCP/UDP with a port, or **RoCEv2**.
   In RoCE mode, ✓ means lossless end to end and ! means reachable but lossy. Click a cell to see
   the hop-by-hop trace, the switch ports it crosses, and any RoCE QoS problems found.
@@ -166,6 +168,7 @@ table, list, entry and leaf level.
 | `sonic-port-qos-map`, `sonic-dscp-tc-map`, `sonic-tc-queue-map`, `sonic-tc-priority-group-map` | `PORT_QOS_MAP_LIST` (pfc_enable, maps), map lists (CONFIG_DB shape, e.g. `{"name":"AZURE","26":"3"}`) |
 | `sonic-queue`, `sonic-wred-profile`, `sonic-scheduler` | `QUEUE_LIST` (ifname, qindex range), `WRED_PROFILE_LIST` (ecn), `SCHEDULER_LIST` |
 | `sonic-buffer-pool`, `sonic-buffer-profile`, `sonic-buffer-pg`, `sonic-pfcwd` | buffer pools/profiles (`xoff` = lossless), `BUFFER_PG_LIST`, `PFC_WD_LIST` |
+| `sonic-bgp-global`, `sonic-bgp-neighbor`, `sonic-route-common` | `BGP_GLOBALS_LIST`, `BGP_GLOBALS_AF_LIST` (incl. `advertise-all-vni`, `advertise-ipv4-unicast`), `BGP_GLOBALS_AF_NETWORK_LIST`, `BGP_NEIGHBOR_LIST` (IP or interface = unnumbered), `BGP_NEIGHBOR_AF_LIST`, `ROUTE_REDISTRIBUTE_LIST` |
 
 ```bash
 curl -u admin:YourPaSsWoRd -X POST http://127.0.0.1:9002/restconf/data/sonic-vlan:sonic-vlan/VLAN \
@@ -184,6 +187,8 @@ provided for discovery and state:
 * `openconfig-lldp`: neighbours from the cabling
 * `openconfig-lacp`: per-member sync/collecting state
 * `openconfig-mclag`: domain oper status and peer
+* `openconfig-network-instance`: BGP neighbour state per VRF and the routing table (AFT); also
+  available over gNMI
 
 `/_sim/config_db` dumps or replaces the raw CONFIG_DB; this is a simulator-only helper.
 
@@ -222,8 +227,8 @@ ssh -p 2221 ubuntu@localhost nvidia-smi          # one-shot command
 
 | Device | Shell |
 |---|---|
-| SONiC | `show version`, `show interfaces status`, `show vlan brief`, `show ip interfaces`, `show interfaces portchannel`, `show mclag brief`, `show lldp table`, `show ip route [vrf X]`, `show qos interface`, `show runningconfiguration all`; `config vlan add/del`, `config vlan member add -u`, `config interface ip add/remove`, `config interface startup/shutdown/mtu/vrf bind`, `config vrf`, `config portchannel [member] add/del` (validated like the APIs) |
-| Junos | operational `show version/interfaces terse/security zones/security policies/route/lldp neighbors/system commit/configuration`; `configure [exclusive]`, `set`/`delete`, `edit`/`up`/`top`, `show [| compare | display set]`, `commit [check] [comment ".."] [and-quit]`, `rollback n`, `run ...`; pipes `| match`, `| except`, `| count` |
+| SONiC | `show version`, `show interfaces status`, `show vlan brief`, `show ip interfaces`, `show interfaces portchannel`, `show mclag brief`, `show lldp table`, `show ip route [vrf X]`, `show ip bgp summary`, `show bgp l2vpn evpn summary`, `show vxlan remotevtep`, `show qos interface`, `show runningconfiguration all`; `config vlan add/del`, `config vlan member add -u`, `config interface ip add/remove`, `config interface startup/shutdown/mtu/vrf bind`, `config vrf`, `config portchannel [member] add/del` (validated like the APIs) |
+| Junos | operational `show version/interfaces terse/security zones/security policies/security nat source|destination|static/route/lldp neighbors/system commit/configuration`; `configure [exclusive]`, `set`/`delete`, `edit`/`up`/`top`, `show [| compare | display set]`, `commit [check] [comment ".."] [and-quit]`, `rollback n`, `run ...`; pipes `| match`, `| except`, `| count` |
 | Linux (GPU node, host) | `nvidia-smi [-L]` / `rocm-smi`, `ip [-br] addr/link/route`, `ip addr add/del/flush`, `ip route add default via`, VLAN sub-interfaces, bonds (`ip link add bond0 type bond mode 802.3ad`, `ip link set eth0 master bond0`, `/proc/net/bonding/bond0`), `mlnx_qos --trust dscp --pfc 0,0,0,1,0,0,0,0`, ECN via `/sys/class/net/*/ecn`, `ping`, `traceroute`, `lldpctl`, `ibv_devices`, `lscpu`, `free` |
 
 Logins default to the device's API credentials. GPU nodes and hosts use their OS account
@@ -245,7 +250,7 @@ curl -u root:Juniper123 'http://127.0.0.1:9100/rpc/get-configuration@format=set@
 curl -u root:Juniper123 'http://127.0.0.1:9100/rpc/get-configuration@compare=rollback@rollback=0'   # show | compare
 ```
 
-The RPCs are `get-software-information`, `get-chassis-inventory`, `get-interface-information`,
+The RPCs are `retrieve-source|destination|static-nat-rule-information`, `get-software-information`, `get-chassis-inventory`, `get-interface-information`,
 `get-zones-information`, `get-firewall-policies`, `get-route-information`,
 `get-lldp-neighbors-information`, `get-commit-information`, `get-configuration`,
 `load-configuration` (set/text/json, merge/replace/override, `rollback=N`), `commit-configuration`,
@@ -310,6 +315,7 @@ storage and similar services.
 | `POST /sim/devices/{name}/roce-qos` | load the reference lossless RoCE QoS template on a SONiC switch (simulator helper) |
 | `POST /sim/reachability` `{"source":"gpu01","destination":"10.200.0.11","protocol":"tcp\|udp\|icmp\|roce","port":22}` | forward and return trace with a reason, the switch ports it crosses, and RoCE checks |
 | `GET /sim/reachability/matrix?devices=gpu01,gpu02&protocol=roce` | all-pairs matrix (plus a `lossless` matrix for RoCE), ideal for isolation assertions in CI |
+| `GET /sim/routing`, `GET /sim/devices/{name}/routing` | BGP sessions (state + reason); per-device routing table by VRF (ECMP sets, AS paths) and EVPN remote VTEPs |
 | `GET /sim/l3-interfaces` | computed L3 interfaces, L2 domains and VRFs (for debugging) |
 | `POST /sim/links/{id}/down\|up` | failure injection |
 | `GET/PUT /sim/state`, `POST /sim/reset` | snapshot, restore and factory reset |
@@ -347,7 +353,34 @@ Sources and destinations can be `device`, `device:nic` or an IP address.
 
   The result reports `lossless` and `ecn` with a per-hop list of checks. RoCE traffic uses
   UDP/4791 for firewall and ACL matching.
-* **Not modelled (yet):** NAT, BGP/EVPN control plane, ECMP hashing, IPv6 forwarding, MAC/ARP
+* **NAT** (SRX): the order follows Junos: static NAT, then destination NAT, then the route
+  lookup, then the security policy (which sees the *translated* destination and the original
+  source), then reverse static NAT or source NAT.
+  * Supported: `source-nat interface | pool | off`, destination pools with a port, and
+    `static-nat prefix`, which works in both directions.
+  * `security nat proxy-arp` is required for translated addresses that don't belong to an
+    interface; a trace says so when it's missing.
+  * Replies are translated back through a session table. Traces list every translation and
+    report the packet as delivered (post-NAT source, destination and port).
+* **ECMP**: when a static or BGP route has several usable next hops, each flow is hashed onto one
+  (source, destination, protocol, port), so different flows take different paths. Next hops whose
+  neighbour no longer answers (link down) drop out, so traffic fails over. Traces show the ECMP set
+  and the chosen path.
+* **BGP / EVPN control plane** (`fabricsim/routing.py`): switches with `BGP_GLOBALS` run BGP;
+  topologies without BGP keep the idealised model.
+  * **Sessions:** numbered, unnumbered (`BGP_NEIGHBOR|default|EthernetN`) and iBGP/multihop.
+    Each is either Established or shows why not: peer not configured, remote-as mismatch, no
+    route to the neighbour, admin down, link down.
+  * **IPv4 unicast:** path vector with AS-path loop prevention, iBGP split horizon and route
+    reflectors, ECMP up to `max_ebgp_paths` / `max_ibgp_paths` (default 64), plus network
+    statements and connected/static redistribution.
+  * **Routing on BGP switches:** each switch routes on its own table (connected, then static,
+    then BGP).
+  * **EVPN:** type-3 routes stretch a VNI between two VTEPs only when each learned the other's
+    route and the remote VTEP is reachable in the underlay. Type-5 routes carry tenant-VRF
+    prefixes between VRFs that share an L3VNI.
+  * **Simplification:** the advertised next hop is always the advertising router (next-hop-self).
+* **Not modelled (yet):** BGP on the SRX, route maps and communities, IPv6 forwarding, MAC/ARP
   tables, VXLAN underlay QoS.
 
 ## Writing topologies
@@ -404,6 +437,10 @@ python examples/backend_rail_roce.py   # one VLAN per tenant per rail; checks is
 * `--roce-qos` loads the lossless template (DSCP 26 → TC3, PFC on 3 and 4, lossless PG
   buffers, ECN on queues 3-4, PFC watchdog) on the rail switches. It also sets `trust dscp`,
   PFC 3, ECN and MTU 9000 on the backend NICs.
+* `--bgp-evpn` builds a standard EVPN fabric: eBGP unnumbered on every leaf-spine link (spines
+  AS 65000, leaf N AS 65100+N), loopbacks redistributed, l2vpn evpn on all sessions, and a VTEP on
+  each leaf's loopback with `advertise-all-vni`. Map VLANs to VNIs on the leaves and EVPN does the
+  rest. Leaves reach each other's loopbacks over both spines (ECMP).
 * `--dual-homed` pairs the leaves as MCLAG peers and pre-loads PortChannel99 as the peer link,
   one PortChannel per server port and the MCLAG domain. It cables `eth0` and `eth1` of each node
   to both leaves of its pair as an LACP bond, so onboarding only needs to add VLANs to
@@ -414,6 +451,6 @@ every device of a type.
 
 ## Roadmap ideas
 * Junos XML configuration over NETCONF, and TLS for gNMI
-* A BGP EVPN route view, source NAT on SRX, and ECMP across spines
+* BGP on the SRX (tenant VRF peering), route maps and communities, BFD
 * InfiniBand (UFM API) for IB backend fabrics, and congestion and PFC-storm simulation
 * A persistent state file, and a UI view for SONiC/SRX configuration diffs

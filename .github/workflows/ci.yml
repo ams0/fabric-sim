@@ -136,10 +136,11 @@ jobs:
       - name: Generate and hot-apply a large pod
         run: |
           fabric-sim generate --leaves 4 --gpus-per-leaf 8 --gpu-model B300 --nic-profile hgx-8rail-800g \
-            --backend-fabric --roce-qos --dual-homed --leaf-hwsku Mellanox-SN5600-O64 > pod.yaml
+            --backend-fabric --roce-qos --dual-homed --bgp-evpn --leaf-hwsku Mellanox-SN5600-O64 > pod.yaml
           python -c 'import json, yaml; print(json.dumps(yaml.safe_load(open("pod.yaml"))))' \
-            | curl -sf -X PUT -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:8080/sim/topology/spec
+            | curl -sf -X PUT -H 'Content-Type: application/json' --data-binary @- 'http://127.0.0.1:8080/sim/topology/spec?preserve_state=false'
           sleep 2
           python examples/backend_rail_roce.py
+          curl -sf http://127.0.0.1:8080/sim/routing | python -c 'import json,sys; r=json.load(sys.stdin); bad=[s for s in r["sessions"] if s["state"]!="Established"]; assert r["enabled"] and r["sessions"] and not bad, bad; print(len(r["sessions"]), "BGP sessions Established")'
       - if: failure()
         run: cat sim.log

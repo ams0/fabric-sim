@@ -29,6 +29,7 @@ Model (deliberately simplified, but driven only by real device config):
 from __future__ import annotations
 
 import ipaddress
+import zlib
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -36,6 +37,7 @@ from .devices.gpu import EndpointDevice
 from .devices.sonic import SonicSwitch, VLAN_RE
 from .devices.srx import SrxFirewall
 from .qos import ROCE_DSCP, ROCE_UDP_PORT, Checks, check_host_nic, check_switch_hop
+from .routing import compute as routing_compute, unnumbered_ip
 
 if TYPE_CHECKING:
     from .simulator import Simulator
@@ -99,6 +101,8 @@ class FabricModel:
         return [d for d in self.sim.devices.values() if isinstance(d, SonicSwitch)]
 
     def vrf_group(self, sw: SonicSwitch, vrf: str | None) -> Any:
+        if (sw.name, vrf or "default") in self.speakers:
+            return ("vrf", sw.name, vrf or "default")  # BGP routes per switch, no idealised sharing
         if not vrf or vrf == "default":
             return ("vrf", "default")
         vni = sw.config_db.get("VRF", {}).get(vrf, {}).get("vni")
@@ -109,6 +113,10 @@ class FabricModel:
     def _build(self) -> None:
         sim = self.sim
         self.lag = sim.lag()
+        self.cp = None
+        self.speakers = {(sw.name, vrf) for sw in self._switches() for vrf in sw.config_db.get("BGP_GLOBALS", {})}
+        bgp_switches = {d for d, v in self.speakers if v == "default"}
+        self.vni_members: dict[str, set[Any]] = {}
         for sw in self._switches():
             db = sw.config_db
             routed = {k.split("|")[0] for k in db.get("INTERFACE", {})} | \
@@ -134,12 +142,13 @@ class FabricModel:
                         tag = None if f.get("tagging_mode", "untagged") == "untagged" else vid
                         m[tag] = ("vlan", sw.name, vid)
                 self.tag_map[(sw.name, p)] = m
-            # VXLAN: VLANs mapped to the same VNI share a broadcast domain
-            if db.get("VXLAN_TUNNEL"):
+            # VXLAN without a control plane: VLANs mapped to the same VNI share a broadcast domain
+            # (idealised). Switches running BGP only join a VNI once EVPN has discovered the peers.
+            if db.get("VXLAN_TUNNEL") and sw.name not in bgp_switches:
                 for f in db.get("VXLAN_TUNNEL_MAP", {}).values():
                     vm = VLAN_RE.match(str(f.get("vlan", "")))
                     if vm:
-                        self.uf.union(("vlan", sw.name, int(vm.group(1))), ("vni", str(f.get("vni"))))
+                        self._join_vni(("vlan", sw.name, int(vm.group(1))), str(f.get("vni")))
 
         # switch-to-switch cabling
         for link in sim.links:
@@ -180,6 +189,22 @@ class FabricModel:
                         meta={"vrf_name": vrf or "default", "node": node},
                     ))
 
+        # BGP unnumbered: routed ports without an IPv4 address on BGP speakers
+        for sw in self._switches():
+            if sw.name not in bgp_switches:
+                continue
+            entries = sw.config_db.get("INTERFACE", {})
+            with_ip = {k.split("|")[0] for k in entries if "|" in k}
+            for port in entries:
+                if "|" in port or port in with_ip:
+                    continue
+                node = ("routed", sw.name, port)
+                self.ifs.append(L3If(
+                    id=f"{sw.name}:{port}", device=sw.name, kind="routed", ip=unnumbered_ip(sw.name, port),
+                    domain=self.uf.find(node), vrf=self.vrf_group(sw, entries[port].get("vrf_name")),
+                    meta={"vrf_name": entries[port].get("vrf_name") or "default", "node": node, "unnumbered": True},
+                ))
+
         # SRX units
         for fw in (d for d in sim.devices.values() if isinstance(d, SrxFirewall)):
             for u in fw.units():
@@ -215,7 +240,33 @@ class FabricModel:
                     entry_port=entry, gateway=l3["gateway"],
                     meta={"nic": l3["nic"], "vlan": l3["vlan"], "node": node, "phys_nic": phys},
                 ))
+        if self.speakers:
+            self.cp = routing_compute(self)
+            self._evpn_unions()
+            for i in self.ifs:
+                i.domain = self.uf.find(i.meta["node"])
         self._build_adjacency()
+
+    def _join_vni(self, vlan_node: Any, vni: str) -> None:
+        self.uf.union(vlan_node, ("vni", vni))
+        self.vni_members.setdefault(vni, set()).add(vlan_node)
+
+    def _evpn_unions(self) -> None:
+        """Stretch a VNI between two BGP switches when each learned the other's EVPN type-3 route."""
+        cp = self.cp
+        vlans: dict[str, dict[str, int]] = {}
+        for sw in self._switches():
+            for f in sw.config_db.get("VXLAN_TUNNEL_MAP", {}).values():
+                vm = VLAN_RE.match(str(f.get("vlan", "")))
+                if vm:
+                    vlans.setdefault(sw.name, {})[str(f.get("vni"))] = int(vm.group(1))
+        for dev, per_vni in cp.remote_vteps.items():
+            for vni, peers in per_vni.items():
+                for origin, _vtep in peers:
+                    mutual = any(o == dev for o, _ in cp.remote_vteps.get(origin, {}).get(vni, []))
+                    if mutual and vni in vlans.get(dev, {}) and vni in vlans.get(origin, {}):
+                        self._join_vni(("vlan", dev, vlans[dev][vni]), vni)
+                        self._join_vni(("vlan", origin, vlans[origin][vni]), vni)
 
     def _build_adjacency(self) -> None:
         """Switch-level L2 graph (for physical path tracing / per-hop checks)."""
@@ -229,13 +280,7 @@ class FabricModel:
                 for tag in set(ma) & set(mb):
                     self.adj.setdefault(ma[tag], []).append((mb[tag], ("link", da, pa, db_, pb)))
                     self.adj.setdefault(mb[tag], []).append((ma[tag], ("link", db_, pb, da, pa)))
-        by_vni: dict[str, list[Any]] = {}
-        for sw in self._switches():
-            if sw.config_db.get("VXLAN_TUNNEL"):
-                for f in sw.config_db.get("VXLAN_TUNNEL_MAP", {}).values():
-                    vm = VLAN_RE.match(str(f.get("vlan", "")))
-                    if vm:
-                        by_vni.setdefault(str(f.get("vni")), []).append(("vlan", sw.name, int(vm.group(1))))
+        by_vni = {vni: sorted(nodes, key=str) for vni, nodes in self.vni_members.items()}
         for vni, nodes in by_vni.items():
             for a in nodes:
                 for b in nodes:
@@ -300,6 +345,25 @@ class FabricModel:
     # ---- lookups -----------------------------------------------------
     def in_domain(self, domain: Any, ip: Any, exclude: L3If | None = None) -> list[L3If]:
         return [i for i in self.ifs if i.domain == domain and i.ip.ip == ip and i is not exclude]
+
+    def proxy_arp(self, domain: Any, ip: Any) -> list[L3If]:
+        """SRX units answering ARP for ``ip`` via ``security nat proxy-arp``."""
+        out = []
+        for i in self.ifs:
+            if i.kind == "srx" and i.domain == domain:
+                fw = self.sim.devices[i.device]
+                if any(u == i.unit and a == ip for u, a in fw.proxy_arp()):
+                    out.append(i)
+        return out
+
+    def nat_hint(self, ip: Any) -> str:
+        for fw in (d for d in self.sim.devices.values() if isinstance(d, SrxFirewall)):
+            for kind in ("destination", "static"):
+                for r in fw.nat_rules(kind):
+                    if any(ip in ipaddress.ip_network(d, strict=False) for d in r["dst"]):
+                        return (f" - {fw.name} NATs {ip} ({kind} rule {r['name']}) but has no proxy-arp entry for it"
+                                f" (set security nat proxy-arp interface <unit> address {ip}/32)")
+        return ""
 
     def resolve(self, spec: str, want_endpoint: bool = True) -> L3If:
         spec = str(spec)
@@ -390,15 +454,23 @@ class Fabric:
             s = m.resolve(src)
             d_ip = m.resolve(dst).ip.ip if not _is_ip(dst) else ipaddress.ip_address(dst)
         except LookupError as e:
-            return {"reachable": False, "reason": str(e), "forward": [], "return": [], "path": []}
+            return {"reachable": False, "reason": str(e), "forward": [], "return": [], "path": [], "nat": []}
         segs: list[dict[str, Any]] = []
-        ok, fwd, reason, target = self._walk(m, s, d_ip, l4, l4port, stateful_return=False, segments=segs)
+        sessions: list[dict[str, Any]] = []
+        pkt = Pkt(s.ip.ip, d_ip, l4, l4port)
+        ok, fwd, reason, target, seen = self._walk(m, s, pkt, False, segs, sessions)
         result: dict[str, Any] = {
             "source": s.describe(), "destination": str(d_ip), "protocol": protocol, "port": l4port,
             "reachable": ok, "forward": fwd, "return": [], "reason": reason, "path": segs,
+            "nat": [{k: (str(v) if v is not None and k != "types" else v) for k, v in x.items()} for x in sessions],
         }
-        if ok and target is not None and target.kind == "endpoint":
-            rok, back, rreason, _ = self._walk(m, target, s.ip.ip, l4, None, stateful_return=True)
+        if ok and target is not None and seen is not None:
+            result["delivered"] = {"to": target.id, "src": str(seen.src), "dst": str(seen.dst), "port": seen.port}
+        if ok and target is not None and target.kind == "endpoint" and seen is not None:
+            reply = Pkt(seen.dst, seen.src, l4, None)
+            rok, back, rreason, rtarget, _ = self._walk(m, target, reply, True, None, sessions)
+            if rok and rtarget is not None and rtarget.ip.ip != s.ip.ip:
+                rok, rreason = False, f"reply was delivered to {rtarget.id} instead of {s.id}"
             result["return"] = back
             if not rok:
                 result.update(reachable=False, reason=f"return path failed: {rreason}")
@@ -452,71 +524,75 @@ class Fabric:
         return res
 
     # ---- packet walk ---------------------------------------------------
-    def _walk(self, m: FabricModel, src_if: L3If, dst: Any, proto: str, port: int | None,
-              stateful_return: bool, segments: list | None = None
-              ) -> tuple[bool, list[dict[str, Any]], str | None, L3If | None]:
+    def _walk(self, m: FabricModel, src_if: L3If, pkt: "Pkt", stateful_return: bool,
+              segments: list | None, sessions: list[dict[str, Any]]
+              ) -> tuple[bool, list[dict[str, Any]], str | None, L3If | None, "Pkt | None"]:
         hops: list[dict[str, Any]] = []
         segments = segments if segments is not None else []
-        src_ip = src_if.ip.ip
         out_if = src_if
-        if dst in src_if.ip.network:
-            next_ip = dst
+        override: L3If | None = None
+        if pkt.dst in src_if.ip.network:
+            next_ip = pkt.dst
         elif src_if.kind == "endpoint":
             if src_if.gateway is None:
-                return False, hops, f"{src_if.id}: no route to {dst} (no default gateway)", None
+                return False, hops, f"{src_if.id}: no route to {pkt.dst} (no default gateway)", None, None
             next_ip = src_if.gateway
         else:
-            return False, hops, "unsupported source", None
+            return False, hops, "unsupported source", None, None
 
-        for _ in range(16):
-            cands = m.in_domain(out_if.domain, next_ip, exclude=out_if)
-            if not cands:
-                return False, hops, f"{out_if.id}: {next_ip} not reachable at L2 (ARP failed)", None
+        for _ in range(32):
+            if override is not None:
+                target, override = override, None
+            else:
+                cands = m.in_domain(out_if.domain, next_ip, exclude=out_if)
+                if not cands:
+                    cands = m.proxy_arp(out_if.domain, next_ip)
+                if not cands:
+                    hint = m.nat_hint(next_ip)
+                    return False, hops, f"{out_if.id}: {next_ip} not reachable at L2 (ARP failed){hint}", None, None
+                here = out_if.entry_port[0] if out_if.entry_port else out_if.device
+                cands.sort(key=lambda c: (c.meta.get("node") or (None, None))[1] != here)
+                target = cands[0]
             if out_if.entry_port:
-                allowed, why = m.acl_verdict(out_if.entry_port, src_ip, dst, proto, port)
+                allowed, why = m.acl_verdict(out_if.entry_port, pkt.src, pkt.dst, pkt.proto, pkt.port)
                 if why:
                     hops.append({"device": out_if.entry_port[0], "action": why})
                 if not allowed:
-                    return False, hops, why, None
-            here = out_if.entry_port[0] if out_if.entry_port else out_if.device
-            cands.sort(key=lambda c: (c.meta.get("node") or (None, None))[1] != here)
-            target = cands[0]
+                    return False, hops, why, None, None
             hops.append({"device": target.device, "action": f"L2 {out_if.id} -> {target.id}"})
             segments.append({"from": out_if.id, "to": target.id, "kind": target.kind,
                              "hops": m.l2_path(out_if, target)})
 
-            if target.ip.ip == dst:
-                if target.kind == "srx":
-                    fw: SrxFirewall = self.sim.devices[target.device]  # type: ignore[assignment]
-                    zone = fw.zone_of(target.unit or "")
-                    svc = "ping" if proto == "icmp" else PORT_SERVICE.get(port or 0, "any-service")
-                    if not zone or not fw.zone_allows_host_inbound(zone, svc, target.unit):
-                        return False, hops, f"{fw.name}: host-inbound {svc} not allowed on {target.unit}", None
+            if target.kind == "srx":
+                res = self._srx_route(m, target, pkt, stateful_return, sessions)
+            elif target.ip.ip == pkt.dst:
                 hops.append({"device": target.device, "action": f"delivered to {target.id}"})
-                return True, hops, None, target
-
-            if target.kind == "endpoint":
-                return False, hops, f"{target.id} is a host, not a router", None
-
-            if target.kind in ("svi", "routed", "loopback"):
-                res = self._switch_route(m, target, dst)
+                return True, hops, None, target, pkt
+            elif target.kind == "endpoint":
+                return False, hops, f"{target.id} is a host, not a router", None, None
             else:
-                res = self._srx_route(m, target, src_ip, dst, proto, port, stateful_return)
+                res = self._switch_route(m, target, pkt)
             if isinstance(res, str):
-                return False, hops, res, None
-            hop, out_if, next_ip, local = res
-            hops.append(hop)
+                return False, hops, res, None, None
+            hop, out_if, next_ip, local, pkt, override = res
+            hops.extend(hop if isinstance(hop, list) else [hop])
             if local is not None:
                 hops.append({"device": local.device, "action": f"delivered to {local.id}"})
-                return True, hops, None, local
-        return False, hops, "TTL exceeded (routing loop?)", None
+                return True, hops, None, local, pkt
+        return False, hops, "TTL exceeded (routing loop?)", None, None
 
-    def _switch_route(self, m: FabricModel, rin: L3If, dst: Any):
+    # ---- switches ---------------------------------------------------------
+    def _switch_route(self, m: FabricModel, rin: L3If, pkt: "Pkt", depth: int = 0):
+        vrf_name = rin.meta.get("vrf_name") or "default"
+        if m.cp is not None and m.cp.speaks(rin.device, vrf_name):
+            return self._bgp_route(m, rin, pkt, depth)
+        dst = pkt.dst
         group = rin.vrf
-        connected = [i for i in m.ifs if i.kind in ("svi", "routed", "loopback") and i.vrf == group]
+        connected = [i for i in m.ifs if i.kind in ("svi", "routed", "loopback") and i.vrf == group
+                     and not i.meta.get("unnumbered")]
         for i in connected:
             if i.ip.ip == dst:
-                return ({"device": i.device, "action": f"local address in VRF {i.meta['vrf_name']}"}, i, dst, i)
+                return ({"device": i.device, "action": f"local address in VRF {vrf_name}"}, i, dst, i, pkt, None)
         static = []
         for sw in m._switches():
             for key, f in sw.config_db.get("STATIC_ROUTE", {}).items():
@@ -525,7 +601,6 @@ class Fabric:
                     nhs = [n for n in str(f.get("nexthop", "")).split(",") if n]
                     static.append((ipaddress.ip_network(prefix), nhs))
         r = m.lpm(dst, connected, static)
-        vrf_name = rin.meta.get("vrf_name")
         if r is None:
             return f"{rin.device}: no route to {dst} in VRF {vrf_name}"
         if r[0] == "connected":
@@ -533,64 +608,247 @@ class Fabric:
             outs.sort(key=lambda i: (not m.in_domain(i.domain, dst), i.device != rin.device))
             out = outs[0]
             return ({"device": rin.device, "action": f"route {dst} via connected {out.id} (VRF {vrf_name})"},
-                    out, dst, None)
+                    out, dst, None, pkt, None)
         _, net, nhs = r
-        nh = ipaddress.ip_address(nhs[0])
-        outs = [i for i in connected if nh in i.ip.network]
-        if not outs:
-            return f"{rin.device}: static route {net} next-hop {nh} unresolved in VRF {vrf_name}"
-        outs.sort(key=lambda i: (not m.in_domain(i.domain, nh), i.device != rin.device))
-        return ({"device": rin.device, "action": f"route {dst} via static {net} next-hop {nh} (VRF {vrf_name})"},
-                outs[0], nh, None)
+        options = []
+        for raw in nhs:
+            nh = ipaddress.ip_address(raw)
+            outs = [i for i in connected if nh in i.ip.network]
+            outs.sort(key=lambda i: (not m.in_domain(i.domain, nh), i.device != rin.device))
+            if outs:
+                options.append((raw, outs[0], nh, bool(m.in_domain(outs[0].domain, nh))))
+        alive = [o for o in options if o[3]] or options
+        if not alive:
+            return f"{rin.device}: static route {net} next-hop {nhs[0]} unresolved in VRF {vrf_name}"
+        label, out, nh, _ = alive[pick(alive, pkt)]
+        hop = {"device": rin.device, "action": f"route {dst} via static {net} next-hop {nh} (VRF {vrf_name})"}
+        _ecmp(hop, [o[0] for o in alive], label)
+        return (hop, out, nh, None, pkt, None)
 
-    def _srx_route(self, m: FabricModel, rin: L3If, src: Any, dst: Any, proto: str, port: int | None,
-                   stateful_return: bool):
+    def _bgp_route(self, m: FabricModel, rin: L3If, pkt: "Pkt", depth: int):
+        dev, vrf, dst = rin.device, rin.meta.get("vrf_name") or "default", pkt.dst
+        if depth > 4:
+            return f"{dev}: recursive route resolution too deep for {dst}"
+        mine = [i for i in m.ifs if i.device == dev and (i.meta.get("vrf_name") or "default") == vrf
+                and i.kind in ("svi", "routed", "loopback")]
+        for i in mine:
+            if i.ip.ip == dst:
+                return ({"device": dev, "action": f"local address in VRF {vrf}"}, i, dst, i, pkt, None)
+        r = m.cp.lookup(dev, vrf, dst)
+        if r is None:
+            return f"{dev}: no route to {dst} in VRF {vrf} (routing table: connected, static, BGP)"
+        numbered = [i for i in mine if not i.meta.get("unnumbered")]
+        if r.proto == "C":
+            outs = [i for i in numbered if dst in i.ip.network]
+            outs.sort(key=lambda i: not m.in_domain(i.domain, dst))
+            return ({"device": dev, "action": f"route {dst} via connected {outs[0].id} (VRF {vrf})"},
+                    outs[0], dst, None, pkt, None)
+        proto = "BGP" if r.proto == "B" else "static"
+        options: list[tuple[str, Any]] = []  # (label, resolution)
+        for nh in r.nexthops:
+            if nh.kind == "ip":
+                ip = ipaddress.ip_address(nh.ip)
+                outs = [i for i in numbered if ip in i.ip.network and m.in_domain(i.domain, ip)]
+                if outs:
+                    options.append((nh.label(), ("l2", outs[0], ip, None)))
+                    continue
+                inner = self._bgp_route(m, rin, Pkt(pkt.src, ip, pkt.proto, pkt.port), depth + 1)
+                if not isinstance(inner, str) and inner[3] is None:
+                    options.append((f"{nh.label()} via {inner[0]['action'].split(' via ', 1)[-1]}",
+                                    ("l2", inner[1], inner[2], inner[5])))
+            elif nh.kind == "iface":
+                port_if = next((i for i in mine if i.meta.get("node") == ("routed", dev, nh.iface)), None)
+                peer_if = next((i for i in m.ifs if port_if is not None and i.domain == port_if.domain
+                                and i.device != dev), None) if port_if else None
+                if port_if is not None and peer_if is not None:
+                    options.append((nh.label(), ("l2", port_if, peer_if.ip.ip, peer_if)))
+            elif nh.kind == "vxlan":
+                lvni = m.sim.devices[dev].config_db.get("VRF", {}).get(vrf, {}).get("vni")
+                rvrf = next((v for v, f in m.sim.devices[nh.device].config_db.get("VRF", {}).items()
+                             if str(f.get("vni")) == str(lvni)), None)
+                rin2 = next((i for i in m.ifs if i.device == nh.device and rvrf
+                             and (i.meta.get("vrf_name") or "default") == rvrf
+                             and i.kind in ("svi", "routed", "loopback") and not i.meta.get("unnumbered")), None)
+                if rin2 is not None:
+                    options.append((nh.label(), ("vxlan", rin2, None, None)))
+        if not options:
+            return f"{dev}: every next hop of {r.prefix} ({proto}) is unreachable"
+        label, (kind, a, b, c) = options[pick(options, pkt)]
+        hop = {"device": dev, "action": f"route {dst} via {proto} {r.prefix} next-hop {label} (VRF {vrf})"}
+        _ecmp(hop, [o[0] for o in options], label)
+        if kind == "vxlan":
+            nxt = self._switch_route(m, a, pkt, depth + 1)
+            if isinstance(nxt, str):
+                return nxt
+            h2 = nxt[0] if isinstance(nxt[0], list) else [nxt[0]]
+            return ([hop, {"device": a.device, "action": f"VXLAN decap into VRF {a.meta.get('vrf_name')}"}] + h2,) + nxt[1:]
+        return (hop, a, b, None, pkt, c)
+
+    # ---- firewalls --------------------------------------------------------
+    def _srx_route(self, m: FabricModel, rin: L3If, pkt: "Pkt", stateful_return: bool,
+                   sessions: list[dict[str, Any]]):
         fw: SrxFirewall = self.sim.devices[rin.device]  # type: ignore[assignment]
         in_zone = fw.zone_of(rin.unit or "")
         if not in_zone:
             return f"{fw.name}: {rin.unit} is not in a security zone (dropped)"
         ri = rin.vrf
+        notes: list[str] = []
         connected = [i for i in m.ifs if i.device == fw.name and i.kind == "srx" and i.vrf == ri]
-        for i in connected:
-            if i.ip.ip == dst:
-                svc = "ping" if proto == "icmp" else PORT_SERVICE.get(port or 0, "any-service")
-                if not fw.zone_allows_host_inbound(in_zone, svc, rin.unit):
-                    return f"{fw.name}: host-inbound {svc} not allowed in zone {in_zone}"
-                return ({"device": fw.name, "action": f"local address {i.unit}"}, i, dst, i)
+        sess = None
+        work = pkt
+        if stateful_return:
+            sess = next((x for x in sessions if x["fw"] == fw.name and x["nat_src"] == pkt.dst
+                         and x["nat_dst"] == pkt.src), None)
+            if sess is not None:
+                work = Pkt(sess["orig_dst"], sess["orig_src"], pkt.proto, sess["orig_port"])
+                notes.append(f"reverse NAT {pkt.src}->{pkt.dst} becomes {work.src}->{work.dst}")
+        else:
+            work, dnote = self._dnat(fw, in_zone, rin.unit, pkt)
+            if dnote:
+                notes.append(dnote)
+        translated = work is not pkt
+        if not translated:
+            for i in connected:
+                if i.ip.ip == pkt.dst:
+                    svc = "ping" if pkt.proto == "icmp" else PORT_SERVICE.get(pkt.port or 0, "any-service")
+                    if not fw.zone_allows_host_inbound(in_zone, svc, rin.unit):
+                        return f"{fw.name}: host-inbound {svc} not allowed in zone {in_zone}"
+                    return ({"device": fw.name, "action": f"local address {i.unit}"}, i, pkt.dst, i, pkt, None)
+        dst = work.dst
         r = m.lpm(dst, connected, fw.static_routes(ri))
         if r is None:
             return f"{fw.name}: no route to {dst} in routing-instance {ri}"
+        ecmp_labels: list[str] = []
         if r[0] == "connected":
             out, next_ip = r[1], dst
         else:
             _, net, nhs = r
-            nh_raw = nhs[0]
-            try:
-                next_ip = ipaddress.ip_address(nh_raw)
-            except ValueError:
-                return f"{fw.name}: interface next-hop {nh_raw} not supported by simulator"
-            outs = [i for i in connected if next_ip in i.ip.network]
-            if not outs:
-                return f"{fw.name}: next-hop {next_ip} unresolved in routing-instance {ri}"
-            out = outs[0]
+            options = []
+            for nh_raw in nhs:
+                try:
+                    ip = ipaddress.ip_address(nh_raw)
+                except ValueError:
+                    continue
+                outs = [i for i in connected if ip in i.ip.network]
+                if outs:
+                    options.append((nh_raw, outs[0], ip, bool(m.in_domain(outs[0].domain, ip))))
+            alive = [o for o in options if o[3]] or options
+            if not alive:
+                return f"{fw.name}: next-hop {nhs[0]} unresolved in routing-instance {ri}"
+            label, out, next_ip, _ = alive[pick(alive, work)]
+            ecmp_labels = [o[0] for o in alive] if len(alive) > 1 else []
         out_zone = fw.zone_of(out.unit or "")
         if not out_zone:
             return f"{fw.name}: egress {out.unit} is not in a security zone (dropped)"
         if stateful_return:
-            return ({"device": fw.name, "action": f"{in_zone} -> {out_zone}: existing session (stateful return)"},
-                    out, next_ip, None)
+            hop = {"device": fw.name, "action": f"{in_zone} -> {out_zone}: existing session (stateful return)"
+                   + (f"; {notes[0]}" if notes else "")}
+            _ecmp(hop, ecmp_labels, None)
+            return (hop, out, next_ip, None, work, None)
+        verdict = None
         for pol in fw.policies(in_zone, out_zone):
-            if not any(src in n for a in pol["source"] for n in fw.resolve_address(a, in_zone)):
+            if not any(work.src in n for a in pol["source"] for n in fw.resolve_address(a, in_zone)):
                 continue
             if not any(dst in n for a in pol["destination"] for n in fw.resolve_address(a, out_zone)):
                 continue
-            if not any(fw.application_matches(a, proto, port) for a in pol["application"]):
+            if not any(fw.application_matches(a, work.proto, work.port) for a in pol["application"]):
                 continue
-            if pol["action"] != "permit":
-                return f"{fw.name}: policy {pol['name']} ({in_zone} -> {out_zone}) {pol['action']}"
-            return ({"device": fw.name, "action": f"policy {pol['name']} ({in_zone} -> {out_zone}) permit, "
-                                                   f"egress {out.unit}"}, out, next_ip, None)
-        return f"{fw.name}: no policy matched {in_zone} -> {out_zone} (default deny)"
+            verdict = pol
+            break
+        if verdict is None:
+            return f"{fw.name}: no policy matched {in_zone} -> {out_zone} (default deny)" + \
+                (f" [after {notes[0]}]" if notes else "")
+        if verdict["action"] != "permit":
+            return f"{fw.name}: policy {verdict['name']} ({in_zone} -> {out_zone}) {verdict['action']}"
+        final, snote = self._snat(fw, in_zone, out_zone, out, work)
+        if snote:
+            notes.append(snote)
+        if final.src != pkt.src or final.dst != pkt.dst or final.port != pkt.port:
+            sessions.append({"fw": fw.name, "orig_src": pkt.src, "orig_dst": pkt.dst, "orig_port": pkt.port,
+                             "nat_src": final.src, "nat_dst": final.dst, "nat_port": final.port, "types": notes})
+        hop = {"device": fw.name, "action": f"policy {verdict['name']} ({in_zone} -> {out_zone}) permit, egress {out.unit}"
+               + "".join(f"; {n}" for n in notes)}
+        _ecmp(hop, ecmp_labels, None)
+        return (hop, out, next_ip, None, final, None)
+
+    @staticmethod
+    def _rule_from(r: dict[str, Any], zone: str, unit: str | None) -> bool:
+        return zone in r["from_zone"] or (unit is not None and unit in r["from_interface"])
+
+    def _dnat(self, fw: SrxFirewall, zone: str, unit: str | None, pkt: "Pkt") -> tuple["Pkt", str | None]:
+        for r in fw.nat_rules("static"):
+            if self._rule_from(r, zone, unit) and r["action"] == "prefix" and r["prefix"]:
+                net = ipaddress.ip_network(r["dst"][0], strict=False)
+                if pkt.dst in net:
+                    to = ipaddress.ip_network(r["prefix"], strict=False)
+                    new = to.network_address + (int(pkt.dst) - int(net.network_address))
+                    return Pkt(pkt.src, new, pkt.proto, pkt.port), f"static NAT {r['name']}: dst {pkt.dst} -> {new}"
+        for r in fw.nat_rules("destination"):
+            if not self._rule_from(r, zone, unit) or r["action"] in ("off",):
+                if self._rule_from(r, zone, unit) and r["action"] == "off" and \
+                        any(pkt.dst in ipaddress.ip_network(d, strict=False) for d in r["dst"]):
+                    return pkt, None
+                continue
+            if any(pkt.dst in ipaddress.ip_network(d, strict=False) for d in r["dst"]) and \
+                    (r["dst_port"] is None or (pkt.port is not None and str(pkt.port) == r["dst_port"])):
+                pool = fw.nat_pools("destination").get(r["pool"] or "")
+                if not pool or not pool["addresses"]:
+                    continue
+                new_port = pool["port"] or pkt.port
+                new = Pkt(pkt.src, pool["addresses"][0], pkt.proto, new_port)
+                port_note = f":{pkt.port}->{new_port}" if new_port != pkt.port else ""
+                return new, f"destination NAT {r['name']}: dst {pkt.dst} -> {new.dst}{port_note}"
+        return pkt, None
+
+    def _snat(self, fw: SrxFirewall, in_zone: str, out_zone: str, out: L3If, pkt: "Pkt") -> tuple["Pkt", str | None]:
+        for r in fw.nat_rules("static"):  # reverse static NAT for traffic leaving towards the rule's zone
+            if out_zone in r["from_zone"] and r["action"] == "prefix" and r["prefix"]:
+                inner = ipaddress.ip_network(r["prefix"], strict=False)
+                if pkt.src in inner:
+                    outer = ipaddress.ip_network(r["dst"][0], strict=False)
+                    new = outer.network_address + (int(pkt.src) - int(inner.network_address))
+                    return Pkt(new, pkt.dst, pkt.proto, pkt.port), f"static NAT {r['name']}: src {pkt.src} -> {new}"
+        for r in fw.nat_rules("source"):
+            if not (in_zone in r["from_zone"] and out_zone in r["to_zone"]):
+                continue
+            if not any(pkt.src in ipaddress.ip_network(a, strict=False) for a in r["src"]):
+                continue
+            if not any(pkt.dst in ipaddress.ip_network(a, strict=False) for a in r["dst"]):
+                continue
+            if r["action"] == "off":
+                return pkt, None
+            if r["action"] == "interface":
+                return Pkt(out.ip.ip, pkt.dst, pkt.proto, pkt.port), \
+                    f"source NAT {r['name']}: src {pkt.src} -> {out.ip.ip} (interface)"
+            pool = fw.nat_pools("source").get(r["pool"] or "")
+            if pool and pool["addresses"]:
+                addr = pool["addresses"][pick(pool["addresses"], pkt)]
+                return Pkt(addr, pkt.dst, pkt.proto, pkt.port), \
+                    f"source NAT {r['name']}: src {pkt.src} -> {addr} (pool {r['pool']})"
+        return pkt, None
+
+
+@dataclass(frozen=True)
+class Pkt:
+    src: Any
+    dst: Any
+    proto: str
+    port: int | None
+
+
+def pick(options: list, pkt: Pkt) -> int:
+    """Deterministic per-flow hash (5-tuple style) used for ECMP and NAT pools."""
+    if len(options) <= 1:
+        return 0
+    return zlib.crc32(f"{pkt.src}|{pkt.dst}|{pkt.proto}|{pkt.port}".encode()) % len(options)
+
+
+def _ecmp(hop: dict[str, Any], labels: list[str], chosen: str | None) -> None:
+    if len(labels) > 1:
+        hop["ecmp"] = labels
+        if chosen is not None:
+            hop["chosen"] = chosen
+        hop["action"] += f" [ECMP {len(labels)} paths, flow hashed to {chosen or 'one'}]"
 
 
 def _is_ip(s: Any) -> bool:

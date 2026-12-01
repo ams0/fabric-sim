@@ -8,18 +8,19 @@ import { DeviceInspector, EmptyInspector, LinkInspector } from './components/Ins
 import { GeneratorDialog, Modal } from './components/Dialogs'
 import { ReachabilityView } from './components/ReachabilityView'
 import { DevicesView } from './components/DevicesView'
+import { RoutingView } from './components/RoutingView'
 import type { TermSession } from './components/Terminal'
 import { ThemeSwitcher, useTheme } from './theme'
 
 // xterm.js is ~300 kB: load the terminal dock only when the first terminal is opened.
 const TerminalDock = lazy(() => import('./components/Terminal').then((m) => ({ default: m.TerminalDock })))
 import {
-  BookOpen, CircleCheck, CircleDot, Cpu, Download, Globe, LayoutGrid, Network, Redo2, Rocket, RotateCcw, Route, Server,
+  BookOpen, CircleCheck, GitFork, CircleDot, Cpu, Download, Globe, LayoutGrid, Network, Redo2, Rocket, RotateCcw, Route, Server,
   Shield, Sparkles, Tags, TriangleAlert, Undo2, Upload, Waypoints,
 } from 'lucide-react'
 import { autoLayout, invalidLinks, linkEnds, needsLayout, newDevice, nicName, removeDevices, renameDevice, splitEnd } from './topology'
 
-type Tab = 'design' | 'devices' | 'reach'
+type Tab = 'design' | 'devices' | 'routing' | 'reach'
 type Toast = { id: number; kind: 'ok' | 'error'; msg: string }
 
 /** Structural form of a spec (ignores canvas positions) used for dirty checks. */
@@ -281,7 +282,7 @@ export default function App() {
     gpus: draft.devices.filter((d) => d.type === 'gpu_node').reduce((a, d) => a + Number(d.gpus ?? 8), 0),
   }
   const NAV: [Tab, string, typeof Network][] = [['design', 'Topology', Network], ['devices', 'Devices', Server],
-    ['reach', 'Reachability', Route]]
+    ['routing', 'Routing', GitFork], ['reach', 'Reachability', Route]]
 
   return (
     <div className="shell">
@@ -431,6 +432,7 @@ export default function App() {
           <DevicesView status={status} toast={toast} onTerminal={openTerminal}
                        onOpen={(n) => { setSelection({ kind: 'device', name: n }); setTab('design') }} />
         )}
+        {tab === 'routing' && <RoutingView status={status} onError={onError} />}
         {tab === 'reach' && <ReachabilityView generation={status?.generation ?? 0} onError={onError} />}
         </div>
         {terms.length > 0 && (

@@ -166,9 +166,31 @@ function TraceView({ trace }: { trace: TraceResult }) {
       {roce && <div className="muted">DSCP {roce.dscp} → priority {roce.priority}</div>}
       <ol>
         {trace.forward.map((h, i) => (
-          <li key={i}><b>{h.device}</b> {h.action}</li>
+          <li key={i}>
+            <b>{h.device}</b> {h.action.replace(/ \[ECMP.*\]$/, '')}
+            {h.ecmp && (
+              <div className="nh-list ecmp-hop">
+                {h.ecmp.map((n) => <span key={n} className={`nh ${n === h.chosen ? 'chosen' : ''}`}>{n}</span>)}
+                <span className="ecmp-badge">ECMP ×{h.ecmp.length}</span>
+              </div>
+            )}
+          </li>
         ))}
       </ol>
+      {trace.nat && trace.nat.length > 0 && (
+        <>
+          <div className="muted">Address translation</div>
+          <ul className="nat-list">
+            {trace.nat.map((n, i) => (
+              <li key={i}>
+                <b>{n.fw}</b>{' '}
+                <code>{n.orig_src} → {n.orig_dst}{n.orig_port ? `:${n.orig_port}` : ''}</code> becomes{' '}
+                <code>{n.nat_src} → {n.nat_dst}{n.nat_port ? `:${n.nat_port}` : ''}</code>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {hops.length > 0 && (
         <>
           <div className="muted">Switch path</div>

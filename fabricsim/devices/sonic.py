@@ -86,7 +86,19 @@ LISTS: dict[str, dict[str, Any]] = {
     "BUFFER_PROFILE_LIST": {"table": "BUFFER_PROFILE", "keys": ["name"], "module": "sonic-buffer-profile"},
     "BUFFER_PG_LIST": {"table": "BUFFER_PG", "keys": ["ifname", "pg_num"], "module": "sonic-buffer-pg"},
     "PFC_WD_LIST": {"table": "PFC_WD", "keys": ["ifname"], "module": "sonic-pfcwd"},
+    # BGP / EVPN control plane (FRR, via SONiC's bgp yang models)
+    "BGP_GLOBALS_LIST": {"table": "BGP_GLOBALS", "keys": ["vrf_name"], "module": "sonic-bgp-global"},
+    "BGP_GLOBALS_AF_LIST": {"table": "BGP_GLOBALS_AF", "keys": ["vrf_name", "afi_safi"], "module": "sonic-bgp-global"},
+    "BGP_GLOBALS_AF_NETWORK_LIST": {"table": "BGP_GLOBALS_AF_NETWORK", "keys": ["vrf_name", "afi_safi", "ip_prefix"],
+                                    "module": "sonic-bgp-global"},
+    "BGP_NEIGHBOR_LIST": {"table": "BGP_NEIGHBOR", "keys": ["vrf_name", "neighbor"], "module": "sonic-bgp-neighbor"},
+    "BGP_NEIGHBOR_AF_LIST": {"table": "BGP_NEIGHBOR_AF", "keys": ["vrf_name", "neighbor", "afi_safi"],
+                             "module": "sonic-bgp-neighbor"},
+    "ROUTE_REDISTRIBUTE_LIST": {"table": "ROUTE_REDISTRIBUTE",
+                                "keys": ["vrf_name", "src_protocol", "dst_protocol", "addr_family"],
+                                "module": "sonic-route-common"},
 }
+AFI_SAFIS = {"ipv4_unicast", "ipv6_unicast", "l2vpn_evpn"}
 
 PC_RE = re.compile(r"^PortChannel\d{1,4}$")
 ECN_MODES = {"ecn_none", "ecn_green", "ecn_yellow", "ecn_red", "ecn_green_yellow", "ecn_green_red",
@@ -369,6 +381,7 @@ class SonicSwitch(Device):
                     except ValueError:
                         errs.append(f"STATIC_ROUTE {key}: invalid nexthop {nh}")
         errs += SonicSwitch._validate_mclag(db, port_tbl, pcs)
+        errs += SonicSwitch._validate_bgp(db, port_tbl, pcs)
         errs += SonicSwitch._validate_qos(db, port_tbl, pcs)
         return errs
 
@@ -395,6 +408,64 @@ class SonicSwitch(Device):
                 errs.append(f"MCLAG_INTERFACE {key}: PORTCHANNEL {ifn} does not exist")
             elif domains.get(did, {}).get("peer_link") == ifn:
                 errs.append(f"MCLAG_INTERFACE {key}: the peer-link cannot be an MCLAG member interface")
+        return errs
+
+    @staticmethod
+    def _validate_bgp(db: dict, port_tbl: dict, pcs: dict) -> list[str]:
+        errs: list[str] = []
+        vrfs = set(db.get("VRF", {})) | {"default"}
+        glob = db.get("BGP_GLOBALS", {})
+        for vrf, f in glob.items():
+            if vrf not in vrfs:
+                errs.append(f"BGP_GLOBALS {vrf}: VRF does not exist")
+            asn = str(f.get("local_asn", ""))
+            if not asn.isdigit() or not 1 <= int(asn) <= 4294967295:
+                errs.append(f"BGP_GLOBALS {vrf}: local_asn is mandatory (1-4294967295)")
+            rid = f.get("router_id")
+            if rid:
+                try:
+                    ipaddress.IPv4Address(rid)
+                except ValueError:
+                    errs.append(f"BGP_GLOBALS {vrf}: invalid router_id {rid}")
+        for key in db.get("BGP_GLOBALS_AF", {}):
+            vrf, _, af = key.partition("|")
+            if vrf not in glob:
+                errs.append(f"BGP_GLOBALS_AF {key}: BGP_GLOBALS {vrf} does not exist")
+            if af not in AFI_SAFIS:
+                errs.append(f"BGP_GLOBALS_AF {key}: afi_safi must be one of {sorted(AFI_SAFIS)}")
+        for key in db.get("BGP_GLOBALS_AF_NETWORK", {}):
+            parts = key.split("|")
+            if len(parts) != 3 or f"{parts[0]}|{parts[1]}" not in db.get("BGP_GLOBALS_AF", {}) and parts[0] not in glob:
+                errs.append(f"BGP_GLOBALS_AF_NETWORK {key}: BGP instance does not exist")
+                continue
+            try:
+                ipaddress.ip_network(parts[2])
+            except ValueError:
+                errs.append(f"BGP_GLOBALS_AF_NETWORK {key}: invalid prefix {parts[2]}")
+        nbrs = db.get("BGP_NEIGHBOR", {})
+        for key, f in nbrs.items():
+            vrf, _, nbr = key.partition("|")
+            if vrf not in glob:
+                errs.append(f"BGP_NEIGHBOR {key}: BGP_GLOBALS {vrf} does not exist")
+            if nbr not in port_tbl and nbr not in pcs and not VLAN_RE.match(nbr):
+                try:
+                    ipaddress.ip_address(nbr)
+                except ValueError:
+                    errs.append(f"BGP_NEIGHBOR {key}: neighbor must be an IP address or an interface")
+            asn = str(f.get("asn", f.get("peer_type", ""))).lower()
+            if asn not in ("external", "internal") and not (asn.isdigit() and 1 <= int(asn) <= 4294967295):
+                errs.append(f"BGP_NEIGHBOR {key}: asn must be a number, 'external' or 'internal'")
+        for key in db.get("BGP_NEIGHBOR_AF", {}):
+            parts = key.split("|")
+            if len(parts) != 3 or f"{parts[0]}|{parts[1]}" not in nbrs:
+                errs.append(f"BGP_NEIGHBOR_AF {key}: BGP_NEIGHBOR does not exist")
+            elif parts[2] not in AFI_SAFIS:
+                errs.append(f"BGP_NEIGHBOR_AF {key}: afi_safi must be one of {sorted(AFI_SAFIS)}")
+        for key in db.get("ROUTE_REDISTRIBUTE", {}):
+            parts = key.split("|")
+            if len(parts) != 4 or parts[0] not in glob or parts[1] not in ("connected", "static") \
+                    or parts[2] != "bgp" or parts[3] not in ("ipv4", "ipv6"):
+                errs.append(f"ROUTE_REDISTRIBUTE {key}: expected <vrf with BGP>|connected|static|bgp|ipv4")
         return errs
 
     @staticmethod
@@ -761,6 +832,37 @@ class SonicSwitch(Device):
                                 else "DOWN"} for i in ifs]})
         return {"openconfig-mclag:mclag": {"mclag-domains": {"mclag-domain": doms}}}
 
+    def oc_network_instances(self) -> dict[str, Any]:
+        """Read-only OpenConfig network-instances: BGP neighbor state and the AFT (routing table)."""
+        cp = self.sim.control_plane()
+        view = cp.device_view(self.name) if cp is not None else {"sessions": [], "rib": {}}
+        state_map = {"Established": "ESTABLISHED", "Active": "ACTIVE", "OpenSent": "OPENSENT"}
+        vrfs = sorted(set(view["rib"]) | {s["vrf"] for s in view["sessions"]} | {"default"})
+        out = []
+        for vrf in vrfs:
+            nbrs = [{"neighbor-address": s["neighbor"], "state": {
+                "neighbor-address": s["neighbor"], "peer-as": s["remote_asn"], "local-as": s["local_asn"],
+                "session-state": state_map.get(s["state"].split()[0], "IDLE"), "peer-type": "INTERNAL" if s["type"] == "iBGP" else "EXTERNAL",
+                "fabricsim-reason": s["reason"]},
+                "afi-safis": {"afi-safi": [{"afi-safi-name": "IPV4_UNICAST" if a == "ipv4_unicast" else "L2VPN_EVPN",
+                                            "state": {"active": True, "prefixes": {"received": s["received"].get(a, 0)}}}
+                                           for a in s["afs"]]}}
+                    for s in view["sessions"] if s["vrf"] == vrf]
+            entries = [{"prefix": r["prefix"], "state": {"prefix": r["prefix"], "origin-protocol":
+                        {"connected": "DIRECTLY_CONNECTED", "static": "STATIC", "bgp": "BGP"}[r["protocol"]]},
+                        "next-hops": {"next-hop": [{"index": i, "state": {"ip-address": nh}} for i, nh in enumerate(r["nexthops"])]}}
+                       for r in view["rib"].get(vrf, [])]
+            ni: dict[str, Any] = {"name": vrf, "config": {"name": vrf, "type": "DEFAULT_INSTANCE" if vrf == "default" else "L3VRF"},
+                                  "afts": {"ipv4-unicast": {"ipv4-entry": entries}}}
+            if nbrs or (self.name, vrf) in (cp.speakers if cp else set()):
+                g = self.config_db.get("BGP_GLOBALS", {}).get(vrf, {})
+                ni["protocols"] = {"protocol": [{"identifier": "BGP", "name": "bgp", "bgp": {
+                    "global": {"state": {"as": int(g["local_asn"]) if str(g.get("local_asn", "")).isdigit() else None,
+                                         "router-id": g.get("router_id")}},
+                    "neighbors": {"neighbor": nbrs}}}]}
+            out.append(ni)
+        return {"openconfig-network-instance:network-instances": {"network-instance": out}}
+
     def oc_lldp(self) -> dict[str, Any]:
         ifs = []
         for p in self.port_names:
@@ -807,7 +909,8 @@ class SonicSwitch(Device):
                     if request.method != "GET":
                         raise RestconfError(405, "operation-not-supported", "read-only")
                     return JSONResponse(dev.oc_system())
-                for prefix, fn in (("openconfig-lacp:lacp", dev.oc_lacp), ("openconfig-mclag:mclag", dev.oc_mclag)):
+                for prefix, fn in (("openconfig-lacp:lacp", dev.oc_lacp), ("openconfig-mclag:mclag", dev.oc_mclag),
+                                   ("openconfig-network-instance:network-instances", dev.oc_network_instances)):
                     if sub.startswith(prefix):
                         if request.method != "GET":
                             raise RestconfError(405, "operation-not-supported", "read-only")

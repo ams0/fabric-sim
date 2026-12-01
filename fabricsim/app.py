@@ -184,6 +184,23 @@ def build_control_app(target: Simulator | Runtime) -> FastAPI:
         return [{"id": i.id, "device": i.device, "kind": i.kind, "ip": str(i.ip), "domain": str(i.domain),
                  "vrf": str(i.vrf) if i.vrf is not None else None} for i in m.ifs]
 
+    @app.get("/sim/routing")
+    async def routing():
+        """BGP sessions across the fabric (empty when no switch runs BGP)."""
+        cp = rt.sim.control_plane()
+        if cp is None:
+            return {"enabled": False, "sessions": []}
+        return {"enabled": True, "sessions": [s.as_dict() for s in cp.sessions]}
+
+    @app.get("/sim/devices/{name}/routing")
+    async def device_routing(name: str):
+        """Routing table per VRF (connected, static, BGP incl. ECMP sets), BGP sessions and EVPN remote VTEPs."""
+        dev_or_404(name)
+        cp = rt.sim.control_plane()
+        if cp is None:
+            return {"enabled": False, "sessions": [], "rib": {}, "remote_vteps": {}}
+        return {"enabled": True, **cp.device_view(name)}
+
     @app.post("/sim/links/{lid}/{state}")
     async def set_link(lid: str, state: str):
         if state not in ("up", "down"):

@@ -150,6 +150,7 @@ class SonicShell(Shell):
   show interfaces portchannel | show mclag brief | show lldp table | show vrf
   show vxlan tunnel | show vxlan vlanvnimap | show ip route | show acl table | show acl rule
   show qos interface <port> | show runningconfiguration all
+  show ip bgp summary [vrf X] | show bgp l2vpn evpn summary | show vxlan remotevtep
   config vlan add|del <vid>
   config vlan member add [-u] <vid> <port|PortChannelN> | config vlan member del <vid> <port>
   config interface ip add|remove <ifname> <ip/len> | config interface vrf bind <ifname> <vrf>
@@ -227,6 +228,22 @@ class SonicShell(Shell):
             return table(["VLAN", "VNI"], rows) + f"\nTotal count : {len(rows)}", 0
         if key == "ip route":
             return self._routes(a[2:]), 0
+        if a[:3] in (["ip", "bgp", "summary"], ["bgp", "summary"]) or a[:4] == ["bgp", "ipv4", "unicast", "summary"]:
+            return self._bgp_summary("ipv4_unicast", a[3:] if a[0] == "ip" else a[2:]), 0
+        if a[:4] == ["bgp", "l2vpn", "evpn", "summary"]:
+            return self._bgp_summary("l2vpn_evpn", []), 0
+        if key == "vxlan remotevtep":
+            cp = self.sim.control_plane()
+            rows = []
+            if cp is not None:
+                tun = next(iter(d.config_db.get("VXLAN_TUNNEL", {}).values()), {})
+                seen: dict[str, list[str]] = {}
+                for vni, peers in cp.remote_vteps.get(d.name, {}).items():
+                    for origin, vtep in peers:
+                        seen.setdefault(vtep, []).append(vni)
+                rows = [[tun.get("src_ip", "-"), vtep, "EVPN", "oper_up", ",".join(sorted(v))] for vtep, v in seen.items()]
+            return table(["SIP", "DIP", "Creation Source", "OperStatus", "VNIs"], rows) + \
+                f"\nTotal count : {len(rows)}", 0
         if key == "acl table":
             rows = [[n, f.get("type", "L3"), ",".join(f.get("ports", []) if isinstance(f.get("ports"), list)
                                                      else [f.get("ports", "")]), f.get("policy_desc", n),
@@ -349,10 +366,46 @@ class SonicShell(Shell):
             out.append("")
         return "\n".join(out) if out else "No MCLAG domain configured"
 
+    def _bgp_summary(self, af: str, rest: list[str]) -> str:
+        d: SonicSwitch = self.dev
+        cp = self.sim.control_plane()
+        vrf = rest[1] if rest[:1] == ["vrf"] and len(rest) > 1 else "default"
+        g = d.config_db.get("BGP_GLOBALS", {}).get(vrf)
+        if cp is None or g is None:
+            return f"% BGP instance not found (VRF {vrf})"
+        rows = []
+        for s in cp.sessions:
+            if s.device != d.name or s.vrf != vrf:
+                continue
+            up = s.state == "Established"
+            pfx = s.received.get(af, 0) if up and af in s.afs else ("(Policy)" if up else s.state)
+            rows.append([s.neighbor, 4, s.remote_asn or "-", s.peer or "-", "up" if up else "never", pfx,
+                         s.reason or ""])
+        head = (f"{'IPv4 Unicast' if af == 'ipv4_unicast' else 'L2VPN EVPN'} Summary:\n"
+                f"BGP router identifier {g.get('router_id', '-')}, local AS number {g.get('local_asn')} vrf-id 0\n"
+                f"Peers {len(rows)}\n")
+        return head + table(["Neighbor", "V", "AS", "Peer", "Up/Down", "State/PfxRcd", "Reason"], rows)
+
     def _routes(self, a: list[str]) -> str:
         d: SonicSwitch = self.dev
         db = d.config_db
         want = a[1] if a[:1] == ["vrf"] and len(a) > 1 else "default"
+        cp = self.sim.control_plane()
+        if cp is not None and cp.speaks(d.name, want):
+            lines = ["Codes: K - kernel route, C - connected, S - static, B - BGP, > - selected, * - FIB",
+                     f"VRF {want}:", ""]
+            for p, r in sorted(cp.rib.get((d.name, want), {}).items(), key=lambda kv: kv[1].prefix):
+                tag = {"C": "C", "S": "S", "B": "B"}[r.proto]
+                if r.proto == "C":
+                    lines.append(f"C>* {p} is directly connected, {r.nexthops[0].iface}")
+                    continue
+                dist = "20/0" if r.proto == "B" else "1/0"
+                for i, nh in enumerate(r.nexthops):
+                    via = f"via {nh.iface}" if nh.kind == "iface" else (f"via {nh.vtep} (vxlan, {nh.device})"
+                                                                      if nh.kind == "vxlan" else f"via {nh.ip}")
+                    lead = f"{tag}>* {p} [{dist}]" if i == 0 else " " * (len(p) + len(dist) + 7) + "*"
+                    lines.append(f"{lead} {via}")
+            return "\n".join(lines)
         lines = ["Codes: K - kernel route, C - connected, S - static, B - BGP", ""]
         for t in ("INTERFACE", "VLAN_INTERFACE", "PORTCHANNEL_INTERFACE", "LOOPBACK_INTERFACE"):
             entries = db.get(t, {})
@@ -646,6 +699,22 @@ class JunosShell(Shell):
                 if n:
                     rows.append([ifname, "-", n["chassis_id"], n["port_id"], n["system_name"]])
             return table(["Local Interface", "Parent Interface", "Chassis Id", "Port info", "System Name"], rows), 0
+        if key.startswith("security nat"):
+            kind = a[2] if len(a) > 2 else ""
+            if kind not in ("source", "destination", "static"):
+                return "\nsyntax error, expecting <source|destination|static>.", 1
+            out = []
+            for r in fw.nat_rules(kind):
+                out += [f"{kind.capitalize()} NAT rule: {r['name']:<24} Rule-set: {r['rule_set']}",
+                        f"  From {'zone' if r['from_zone'] else 'interface'}         : {', '.join(r['from_zone'] or r['from_interface'])}"]
+                if r["to_zone"]:
+                    out.append(f"  To zone              : {', '.join(r['to_zone'])}")
+                out += [f"  Source addresses     : {', '.join(r['src'])}",
+                        f"  Destination addresses: {', '.join(r['dst'])}" + (f"  port {r['dst_port']}" if r["dst_port"] else ""),
+                        f"  Action               : {r['action']}" + (f" {r['pool'] or r['prefix']}" if r['pool'] or r['prefix'] else ""), ""]
+            for unit, ip in fw.proxy_arp() if kind != "source" else []:
+                out.append(f"  proxy-arp {unit} {ip}")
+            return "\n".join(out) or f"No {kind} NAT rules configured", 0
         if key == "system commit":
             return "\n".join(f"{i}   {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(h['time']))} by {h['user']} via cli"
                              + (f"\n    {h['log']}" if h.get("log") else "") for i, h in enumerate(fw.history)), 0
