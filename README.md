@@ -89,6 +89,10 @@ Actions → Release → Run workflow.
 
 Everything it does goes through the `/sim` API.
 
+The UI has **light and dark themes**, switched from the sidebar (Light / Dark / Auto). Auto
+follows the OS setting. The choice is remembered per browser and applied before first paint.
+Both themes use the VOLT palette.
+
 * **Topology designer:**
   * Add SONiC switches, SRX firewalls, GPU nodes and hosts, and set each one's hardware SKU or
     model, SONiC/Junos version, GPU model and count, OS image, BMC firmware, ASN, loopback, API

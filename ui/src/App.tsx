@@ -9,6 +9,7 @@ import { GeneratorDialog, Modal } from './components/Dialogs'
 import { ReachabilityView } from './components/ReachabilityView'
 import { DevicesView } from './components/DevicesView'
 import type { TermSession } from './components/Terminal'
+import { ThemeSwitcher, useTheme } from './theme'
 
 // xterm.js is ~300 kB: load the terminal dock only when the first terminal is opened.
 const TerminalDock = lazy(() => import('./components/Terminal').then((m) => ({ default: m.TerminalDock })))
@@ -48,6 +49,7 @@ export default function App() {
   const [configView, setConfigView] = useState<{ name: string; data: Record<string, unknown> } | null>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
   const [connected, setConnected] = useState(true)
+  const theme = useTheme()
   const [fitKey, setFitKey] = useState(0)
   const [terms, setTerms] = useState<TermSession[]>([])
   const [termActive, setTermActive] = useState<string | null>(null)
@@ -306,6 +308,7 @@ export default function App() {
               <div className="conn-sub">{connected ? `generation ${status?.generation ?? '–'} · ${status?.devices.length ?? 0} devices` : 'is fabric-sim serve running?'}</div>
             </div>
           </div>
+          <ThemeSwitcher pref={theme.pref} onChange={theme.setPref} />
           <a className="nav-link" href="/docs" target="_blank" rel="noreferrer"><BookOpen size={15} /> API docs</a>
         </div>
       </aside>
@@ -342,7 +345,7 @@ export default function App() {
                 <TopologyCanvas
                   draft={draft} status={status} liveMatches={liveMatches} catalog={catalog} selection={selection}
                   showPortLabels={showPortLabels} invalid={invalid} onSelect={setSelection} onChange={setDraft} onError={onError}
-                  fitKey={fitKey} onOpenTerminal={openTerminal}
+                  fitKey={fitKey} onOpenTerminal={openTerminal} dark={theme.resolved === 'dark'}
                 />
               </ReactFlowProvider>
               <div className="float-toolbar" role="toolbar" aria-label="Topology tools">

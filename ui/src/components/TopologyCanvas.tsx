@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo } from 'react'
 import {
-  Background,
   ConnectionMode,
   Controls,
   MiniMap,
@@ -31,6 +30,7 @@ interface Props {
   onError: (msg: string) => void
   fitKey: number
   onOpenTerminal: (device: string) => void
+  dark: boolean
 }
 
 const pairKey = (a: string, b: string) => [a, b].sort().join('|')
@@ -199,9 +199,11 @@ export function TopologyCanvas(p: Props) {
       fitView
       minZoom={0.1}
       proOptions={{ hideAttribution: true }}
+      colorMode={p.dark ? 'dark' : 'light'}
     >
-      <Background gap={24} color="#D9D9D9" />
-      <MiniMap pannable zoomable nodeColor={(n) => (n.type === 'device' ? '#2B4E2B' : '#D9D9D9')} />
+      <MiniMap pannable zoomable
+               nodeColor={() => (p.dark ? '#4A824A' : '#2B4E2B')}
+               maskColor={p.dark ? 'rgba(0, 0, 0, 0.5)' : 'rgba(243, 243, 243, 0.65)'} />
       <Controls showInteractive={false} />
     </ReactFlow>
   )

@@ -161,7 +161,7 @@ export function DeviceInspector(p: DeviceProps) {
             <Select value={d.role ?? 'LeafRouter'} options={cat.sonic.roles} onChange={(v) => set({ role: v })} />
           </Field>
           <Field label="Hardware SKU"
-                 hint={`${cat.sonic.hwskus[d.hwsku ?? '']?.ports ?? '?'} ports × ${(cat.sonic.hwskus[d.hwsku ?? '']?.speed ?? 0) / 1000}G`}>
+                 hint={`${cat.sonic.hwskus[d.hwsku ?? 'Accton-AS9726-32D']?.ports ?? '?'} ports × ${(cat.sonic.hwskus[d.hwsku ?? 'Accton-AS9726-32D']?.speed ?? 0) / 1000}G`}>
             <Select value={d.hwsku ?? 'Accton-AS9726-32D'} options={Object.keys(cat.sonic.hwskus)}
                     onChange={(v) => set({ hwsku: v })} />
           </Field>
