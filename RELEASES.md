@@ -5,6 +5,30 @@ release automatically (`.github/workflows/release.yml`): CI runs, the container 
 as `ghcr.io/ams0/fabric-sim:X.Y.Z` and `:X.Y`, and the tag and GitHub Release are created with
 the entry below as the notes. Bump `version` in `pyproject.toml` to match first.
 
+## v0.5.0 - 2026-12-01
+
+- **SRX NAT**: source NAT (interface, pool or off), destination NAT (pool plus port) and static
+  NAT, with proxy-ARP and commit checks for missing pools/zones and mismatched prefixes.
+  - Traces rewrite the packet, list each translation and reverse it on the return path.
+  - `show security nat source|destination|static` and the matching NETCONF RPCs.
+- **BGP/EVPN control plane** for SONiC switches configured with the BGP tables:
+  - numbered, unnumbered and multihop sessions, with a reason when a session is not up;
+  - AS-path loop checks, iBGP split horizon and route reflectors;
+  - EVPN type-3 (a VXLAN segment spans only VTEPs that advertise it and reach each other) and
+    type-5 (tenant VRF routes over an L3VNI);
+  - switches without BGP config keep the previous behaviour.
+  - `/sim/routing`, `/sim/devices/{name}/routing`, OpenConfig `network-instances` over
+    RESTCONF and gNMI, and `show ip bgp summary`, `show ip route`,
+    `show bgp l2vpn evpn summary`, `show vxlan remotevtep`.
+  - `fabric-sim generate --bgp-evpn` builds an eBGP fabric with EVPN on the leaves.
+- **ECMP**: per-flow hashing across equal-cost BGP and SRX static routes; traces show every
+  candidate next hop and the one chosen, and traffic moves to the remaining paths on failure.
+- **UI**:
+  - new *Routing* page with sessions, per-VRF routing tables and ECMP badges;
+  - NAT and ECMP in traces;
+  - a more modern look with a light/dark/auto theme switcher.
+- CI applies a BGP/EVPN pod end to end and checks that every session is Established.
+
 ## v0.4.0 - 2026-12-01
 
 - **Web terminal**: open a shell on any switch, firewall or GPU node right in the UI, from the
