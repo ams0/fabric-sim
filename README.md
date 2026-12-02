@@ -68,11 +68,18 @@ Registry for `linux/amd64` and `linux/arm64`:
 docker login ghcr.io            # the package is private while the repo is private (use a PAT with read:packages)
 docker run --rm -p 8080:8080 -p 9001-9300:9001-9300 -p 8300-8399:8300-8399 \
   -p 50050-50199:50050-50199 -p 2200-2399:2200-2399 ghcr.io/ams0/fabric-sim:latest
-# your own topology (keep --host 0.0.0.0 when overriding the command):
+# an example topology:
+docker run --rm -p 8080:8080 -p 9001-9300:9001-9300 -p 8300-8399:8300-8399 \
+  -p 50050-50199:50050-50199 -p 2200-2399:2200-2399 ghcr.io/ams0/fabric-sim:latest serve evpn-vxlan
+# your own topology:
 docker run --rm -p 8080:8080 -p 9001-9300:9001-9300 -p 8300-8399:8300-8399 \
   -p 50050-50199:50050-50199 -p 2200-2399:2200-2399 \
-  -v $PWD/pod.yaml:/app/pod.yaml ghcr.io/ams0/fabric-sim:latest serve pod.yaml --host 0.0.0.0
+  -v $PWD/pod.yaml:/app/pod.yaml ghcr.io/ams0/fabric-sim:latest serve pod.yaml
 ```
+
+Arguments after the image name are `fabric-sim` arguments. With none, it serves the default
+topology. A leading option implies `serve` (`... fabric-sim:latest --log-level info`), and the
+image sets `FABRIC_SIM_HOST=0.0.0.0`, so `--host` is not needed.
 
 Device SSH ports are served on the host running the container (`ssh -p 2202 admin@localhost`),
 not on the simulated management IPs, which are not reachable.

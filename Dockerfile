@@ -13,7 +13,8 @@ FROM ${PYTHON_IMAGE}
 LABEL org.opencontainers.image.title="fabric-sim" \
       org.opencontainers.image.description="Simulated SONiC switches, SRX firewalls and GPU nodes with web UI" \
       org.opencontainers.image.source="https://github.com/ams0/fabric-sim"
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 FABRIC_SIM_TOPOLOGIES=/app/topologies
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 FABRIC_SIM_TOPOLOGIES=/app/topologies \
+    FABRIC_SIM_HOST=0.0.0.0
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY fabricsim ./fabricsim
@@ -28,4 +29,5 @@ EXPOSE 8080 9001-9300 8300-8399 50050-50199 2200-2399
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/sim/status', timeout=2)"
 ENTRYPOINT ["fabric-sim"]
-CMD ["serve", "topologies/default.yaml", "--host", "0.0.0.0"]
+# `docker run IMAGE`, `... IMAGE serve evpn-vxlan` and `... IMAGE --port 8080` all serve on 0.0.0.0
+CMD ["serve", "default"]

@@ -1,5 +1,6 @@
 """Command line entry point.
 
+    fabric-sim serve                       # topologies/default.yaml
     fabric-sim serve topologies/default.yaml
     fabric-sim serve evpn-vxlan            # an example topology by name (fabric-sim examples)
     fabric-sim generate --spines 2 --leaves 4 --gpus-per-leaf 8 > pod.yaml
@@ -10,6 +11,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -49,8 +51,10 @@ def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="fabric-sim")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve", help="run the simulator")
-    s.add_argument("topology", help="a topology file, or an example name (see: fabric-sim examples)")
-    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("topology", nargs="?", default="default",
+                   help="a topology file, or an example name (see: fabric-sim examples); default: %(default)s")
+    s.add_argument("--host", default=os.environ.get("FABRIC_SIM_HOST", "127.0.0.1"),
+                   help="listen address (default: $FABRIC_SIM_HOST or 127.0.0.1)")
     s.add_argument("--port", type=int, default=8080)
     s.add_argument("--no-device-ports", action="store_true", help="only expose devices under /devices/<name>")
     s.add_argument("--log-level", default="warning")
@@ -74,6 +78,9 @@ def main(argv: list[str] | None = None) -> None:
     g.add_argument("--roce-qos", action="store_true", help="pre-load lossless RoCE QoS on rail switches + NICs")
     g.add_argument("--dual-homed", action="store_true", help="MCLAG leaf pairs with bonded dual-homed nodes")
     g.add_argument("--bgp-evpn", action="store_true", help="eBGP unnumbered underlay + EVPN overlay on the leaves")
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0].startswith("-") and argv[0] not in ("-h", "--help"):
+        argv.insert(0, "serve")  # `fabric-sim --host 0.0.0.0` (e.g. docker run IMAGE --host ...) means serve
     args = p.parse_args(argv)
 
     if args.cmd == "generate":
