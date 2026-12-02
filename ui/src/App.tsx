@@ -13,14 +13,23 @@ import type { TermSession } from './components/Terminal'
 import { ThemeSwitcher, useTheme } from './theme'
 
 // xterm.js is ~300 kB: load the terminal dock only when the first terminal is opened.
+const DocsView = lazy(() => import('./components/DocsView').then((m) => ({ default: m.DocsView })))
 const TerminalDock = lazy(() => import('./components/Terminal').then((m) => ({ default: m.TerminalDock })))
 import {
-  BookOpen, CircleCheck, GitFork, CircleDot, Cpu, Download, Globe, LayoutGrid, Network, Redo2, Rocket, RotateCcw, Route, Server,
+  BookOpen, Braces, CircleCheck, GitFork, CircleDot, Cpu, Download, Globe, LayoutGrid, Network, Redo2, Rocket, RotateCcw, Route, Server,
   LibraryBig, Shield, Sparkles, Tags, TriangleAlert, Undo2, Upload, Waypoints,
 } from 'lucide-react'
 import { autoLayout, invalidLinks, linkEnds, needsLayout, newDevice, nicName, removeDevices, renameDevice, splitEnd } from './topology'
 
-type Tab = 'design' | 'devices' | 'routing' | 'reach'
+type Tab = 'design' | 'devices' | 'routing' | 'reach' | 'docs'
+
+// URL hash <-> page, so pages (and doc sections) can be bookmarked: #/topology, #/docs/routing/ecmp
+const TAB_HASH: Record<Tab, string> = { design: 'topology', devices: 'devices', routing: 'routing', reach: 'reachability', docs: 'docs' }
+function parseHash(): { tab: Tab; doc: string; anchor?: string } {
+  const [seg, doc, anchor] = window.location.hash.replace(/^#\/?/, '').split('/')
+  const tab = (Object.keys(TAB_HASH) as Tab[]).find((t) => TAB_HASH[t] === seg) ?? 'design'
+  return { tab, doc: doc || 'index', anchor: anchor || undefined }
+}
 type Toast = { id: number; kind: 'ok' | 'error'; msg: string }
 
 /** Structural form of a spec (ignores canvas positions) used for dirty checks. */
@@ -42,7 +51,18 @@ export default function App() {
   const [future, setFuture] = useState<TopologySpec[]>([])
   const [status, setStatus] = useState<SimStatus | null>(null)
   const [selection, setSelection] = useState<Selection>(null)
-  const [tab, setTab] = useState<Tab>('design')
+  const [route, setRoute] = useState(parseHash)
+  const tab = route.tab
+  const setTab = useCallback((t: Tab) => {
+    const h = `#/${TAB_HASH[t]}`
+    if (window.location.hash !== h) window.location.hash = h
+    else setRoute(parseHash())
+  }, [])
+  useEffect(() => {
+    const onHash = () => setRoute(parseHash())
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
   const [showGen, setShowGen] = useState(false)
   const [showPortLabels, setShowPortLabels] = useState(false)
   const [preserve, setPreserve] = useState(true)
@@ -283,7 +303,7 @@ export default function App() {
     gpus: draft.devices.filter((d) => d.type === 'gpu_node').reduce((a, d) => a + Number(d.gpus ?? 8), 0),
   }
   const NAV: [Tab, string, typeof Network][] = [['design', 'Topology', Network], ['devices', 'Devices', Server],
-    ['routing', 'Routing', GitFork], ['reach', 'Reachability', Route]]
+    ['routing', 'Routing', GitFork], ['reach', 'Reachability', Route], ['docs', 'Docs', BookOpen]]
 
   return (
     <div className="shell">
@@ -311,7 +331,7 @@ export default function App() {
             </div>
           </div>
           <ThemeSwitcher pref={theme.pref} onChange={theme.setPref} />
-          <a className="nav-link" href="/docs" target="_blank" rel="noreferrer"><BookOpen size={15} /> API docs</a>
+          <a className="nav-link" href="/docs" target="_blank" rel="noreferrer" title="Interactive OpenAPI docs of the control API"><Braces size={15} /> OpenAPI</a>
         </div>
       </aside>
 
@@ -438,6 +458,11 @@ export default function App() {
         )}
         {tab === 'routing' && <RoutingView status={status} onError={onError} />}
         {tab === 'reach' && <ReachabilityView generation={status?.generation ?? 0} onError={onError} />}
+        {tab === 'docs' && (
+          <Suspense fallback={<div className="docs"><div className="muted docs-loading">Loading documentation…</div></div>}>
+            <DocsView slug={route.doc} anchor={route.anchor} onError={onError} />
+          </Suspense>
+        )}
         </div>
         {terms.length > 0 && (
           <Suspense fallback={<div className="term-dock min"><div className="term-bar"><span className="term-title">Loading terminal…</span></div></div>}>

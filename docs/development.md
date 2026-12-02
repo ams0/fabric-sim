@@ -1,0 +1,77 @@
+# Development
+
+## Layout
+
+| Path | |
+|---|---|
+| `fabricsim/simulator.py` | loads a topology: devices and links |
+| `fabricsim/devices/` | `sonic.py` (CONFIG_DB, RESTCONF, CVL), `srx.py` + `junos_config.py` (config tree, RPCs, commit check), `gpu.py` (GPU nodes, hosts, Redfish, agent) |
+| `fabricsim/fabric.py` | the fabric engine: L2 domains, L3 interfaces, routing, ACLs, firewall, NAT, traces |
+| `fabricsim/routing.py` | BGP / EVPN control plane |
+| `fabricsim/lag.py` | LACP / MCLAG model |
+| `fabricsim/qos.py` | RoCE lossless checks and the QoS template |
+| `fabricsim/netconf.py`, `gnmi_server.py`, `ssh_server.py`, `shells.py`, `terminal.py` | protocol servers and CLIs |
+| `fabricsim/runtime.py` | hot topology replacement and per-device listeners |
+| `fabricsim/app.py` | the control API (`/sim`) and UI hosting |
+| `fabricsim/generator.py`, `catalog.py`, `examples.py` | pod generator, hardware catalog, example topologies |
+| `ui/` | React + TypeScript + Vite UI |
+| `topologies/` | example topologies |
+| `docs/` | this documentation (`toc.yaml` orders it) |
+| `examples/` | scripts that act as a GPUaaS control plane |
+| `tests/` | pytest suite |
+
+## Setup
+
+```bash
+pip install -e '.[dev]'
+(cd ui && npm ci && npm run build)
+pytest                       # ~100 tests, about 15 seconds
+```
+
+The suite includes NETCONF tests with real Juniper PyEZ and ncclient clients, gNMI tests with
+pygnmi, SSH and web-terminal tests, and one test per example topology.
+
+UI development: run `cd ui && npm run dev` (Vite on port 5173, proxying `/sim` and `/devices`
+to a simulator on 8080), and `npm run typecheck`.
+
+## Docs
+
+The pages under `docs/` are plain Markdown. They are served by `GET /sim/docs[/{slug}]` and
+rendered in the UI. To add a page, create `docs/<slug>.md` starting with a `# Title` and add
+the slug to `docs/toc.yaml`. Link to other pages with relative links (`[NAT](nat.md#proxy-arp)`);
+the UI turns them into in-app navigation.
+
+## CI
+
+`.github/workflows/ci.yml` runs on every push and pull request:
+- pytest on Python 3.11, 3.12 and 3.13;
+- the UI typecheck and build;
+- an end-to-end job that starts the simulator, onboards tenants through the vendor APIs and
+  asserts isolation. It then checks each device's own port, NETCONF and gNMI, hot-applies a
+  generated 32-node BGP/EVPN pod with RoCE rails, and asserts backend isolation, lossless paths
+  and that every BGP session is Established.
+
+`.github/workflows/docker.yml` builds the multi-arch image, smoke-tests the container (health
+check, UI, examples, Redfish, the tenant example inside the container, NETCONF/gNMI/SSH ports), and
+pushes to GHCR from the default branch and release tags.
+
+## Releasing
+
+Releases are driven by `RELEASES.md`:
+1. Add a `## vX.Y.Z - date` entry **at the top**, and bump the version in `pyproject.toml`,
+   `fabricsim/__init__.py` and `ui/package.json`.
+2. Merge to `main`.
+
+`.github/workflows/release.yml` then:
+- checks the entry (version format, matching `pyproject.toml`, tag not taken);
+- runs the full CI suite on that commit;
+- builds and smoke-tests the image, and pushes `ghcr.io/ams0/fabric-sim:X.Y.Z` and `:X.Y`;
+- creates the `vX.Y.Z` tag and the GitHub Release with the entry as notes.
+
+Pre-release versions (`v1.0.0-rc.1`) are published as pre-releases. The workflow can also be
+started by hand from Actions → Release → Run workflow.
+
+## Dependencies
+
+Dependabot proposes updates. New dependency versions are only taken once they have been
+published for at least two weeks.

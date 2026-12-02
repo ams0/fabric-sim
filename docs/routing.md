@@ -1,0 +1,127 @@
+# BGP, EVPN and ECMP
+
+Switches with a `BGP_GLOBALS` entry run an FRR-like BGP control plane (`fabricsim/routing.py`),
+computed from their CONFIG_DB. Switches without one keep the simpler
+[idealised model](fabric-engine.md#routing). The two can coexist.
+
+The **Routing** page in the UI, `GET /sim/routing`, `GET /sim/devices/<name>/routing`, the
+OpenConfig `network-instances` view (RESTCONF and gNMI) and the SONiC `show ip bgp summary` /
+`show ip route` commands all show the result.
+
+## Sessions
+
+A session is configured with `BGP_NEIGHBOR|<vrf>|<neighbor>`:
+
+| Neighbor key | Session type |
+|---|---|
+| an interface name (`Ethernet120`) | **unnumbered**: the port must be a routed interface (`INTERFACE\|Ethernet120`, with or without an address) |
+| an IP address | **numbered**: directly connected for eBGP; with `ebgp_multihop`, or for iBGP, reachable through the routing table |
+
+`asn` is a number, `external` (any AS other than mine) or `internal` (my AS). `admin_status: down`
+shuts the session down.
+
+A session is **Established** when both sides are configured for each other, the AS numbers
+match, the transport works, and neither side is shut down. Otherwise it shows a state and a
+reason:
+
+| State | Example reasons |
+|---|---|
+| `Idle` | `no BGP instance (BGP_GLOBALS\|default)`; `Ethernet8 is not a routed interface (add INTERFACE\|Ethernet8)` |
+| `Idle (Admin)` | `neighbor is shut down` |
+| `Active` | `leaf2 has no neighbor on Ethernet120`; `Ethernet120 has no link to a switch (link down?)`; `no BGP speaker owns 10.0.12.1 in VRF default`; `10.0.0.12 is not directly connected (set ebgp_multihop)`; `no route to 10.0.0.12 (or back) in VRF default`; `leaf2 has the session shut down` |
+| `OpenSent` | `remote-as mismatch: expected 65102 for 10.0.12.1, it is AS 65103` |
+
+## Address families
+
+`BGP_NEIGHBOR_AF|<vrf>|<neighbor>|<afi_safi>`:
+- **`ipv4_unicast`** is on unless `admin_status: "false"`.
+- **`l2vpn_evpn`** must be activated with `admin_status: "true"`.
+- **`route_reflector_client: "true"`** makes the neighbour a route-reflector client.
+
+## IPv4 unicast
+
+- **Origination:** `BGP_GLOBALS_AF_NETWORK|<vrf>|ipv4_unicast|<prefix>` network statements, and
+  `ROUTE_REDISTRIBUTE|<vrf>|connected|bgp|ipv4` or `...|static|bgp|ipv4`.
+- **Propagation:** path vector with AS-path loop prevention, iBGP split horizon and route
+  reflection.
+- **Best path:** the shortest AS path. Equal paths are kept for **ECMP**, up to `max_ebgp_paths`
+  / `max_ibgp_paths` in `BGP_GLOBALS_AF|<vrf>|ipv4_unicast` (default 64, like SONiC's FRR
+  template).
+- **Next hop:** always the advertising router ("next-hop-self"); recursive next hops are resolved
+  in the data plane.
+
+### Routing on BGP switches
+
+Each BGP switch routes on its own table per VRF:
+- **Connected:** a routed port that goes down withdraws its connected route.
+- **Static:** `STATIC_ROUTE`; several `nexthop`s are ECMP.
+- **BGP:** as above.
+
+Longest-prefix match wins; on equal length connected beats static, which beats BGP.
+
+## EVPN
+
+Enable EVPN with:
+- a VTEP (`VXLAN_TUNNEL|vtep1` with `src_ip` set to the loopback) and `VXLAN_EVPN_NVO|nvo1`;
+- `BGP_GLOBALS_AF|default|l2vpn_evpn` with `advertise-all-vni: "true"`;
+- `l2vpn_evpn` activated on the sessions.
+
+```yaml
+VXLAN_TUNNEL:       {vtep1: {src_ip: 10.0.0.11}}
+VXLAN_EVPN_NVO:     {nvo1: {source_vtep: vtep1}}
+VXLAN_TUNNEL_MAP:   {"vtep1|map_10100_Vlan100": {vlan: Vlan100, vni: "10100"}}
+BGP_GLOBALS_AF:
+  "default|l2vpn_evpn": {advertise-all-vni: "true"}
+BGP_NEIGHBOR_AF:
+  "default|Ethernet120|l2vpn_evpn": {admin_status: "true"}
+```
+
+### Type-3 routes: stretching VNIs
+
+Every VTEP originates a type-3 (IMET) route for each VNI it maps. A VLAN is stretched between two
+switches only when **each** has learned the other's type-3 route for the VNI **and** the remote
+VTEP address is reachable in the underlay. The Routing page lists the remote VTEPs per VNI, and
+`show vxlan remotevtep` shows them on the switch.
+
+Remove the EVPN address family, unplug the underlay, or forget to redistribute the loopback, and
+the VNI stops stretching. A trace then fails with "ARP failed", as it would on a real fabric.
+
+### Type-5 routes: tenant VRFs (symmetric IRB)
+
+A tenant VRF with an L3VNI (`VRF|Vrf-a {vni: "50001"}`), a BGP instance
+(`BGP_GLOBALS|Vrf-a`) and `BGP_GLOBALS_AF|Vrf-a|l2vpn_evpn {advertise-ipv4-unicast: "true"}`
+advertises its connected and static routes as type-5 routes. VRFs that share the L3VNI on other
+VTEPs install them with next hop `VXLAN <switch> (VTEP <ip>)`.
+
+A packet routed to such a next hop is encapsulated to the remote VTEP, decapsulated into the VRF
+with the same L3VNI there, and routed again. This is how
+[`evpn-irb-vrf`](examples.md#evpn-irb-vrf) sends one leaf's tenant traffic to a firewall on the
+other leaf, through a type-5 default route.
+
+## ECMP
+
+When a route has several usable next hops (BGP multipath, a static route with several
+`nexthop`s, an SRX static route with several `next-hop`s), each flow is hashed onto one of them.
+The hash (CRC32) covers source, destination, protocol and port.
+
+- **Spreading:** different flows take different paths, and the same flow always takes the same
+  one.
+- **Failover:** a next hop that no longer resolves (link down, port shut, neighbour gone) drops
+  out of the set, so traffic moves to the remaining paths.
+- **In traces:** the hop lists the whole ECMP set and the chosen next hop
+  (`"ecmp": [...], "chosen": "..."`), shown as chips in the UI.
+
+## Generated fabrics
+
+`fabric-sim generate --bgp-evpn` builds a standard EVPN Clos: eBGP unnumbered on every leaf-spine
+link (spines AS 65000, leaf N AS 65100+N), loopbacks redistributed, `l2vpn_evpn` everywhere, and
+a VTEP per leaf. See [Pod generator](generator.md#--bgp-evpn).
+
+## Simplifications
+
+- Best path is shortest AS path only: no local-preference, MED or communities, and no route
+  maps or prefix lists.
+- Next hop is always next-hop-self.
+- No timers, BFD or graceful restart: state is computed, not negotiated over time.
+- EVPN type-2 (MAC/IP) routes are not modelled; type-3 decides L2 reachability.
+- The SRX does not run BGP: use static routes on it.

@@ -17,6 +17,14 @@ routes, ACLs, SRX zones and policies, cabling, link and power state). You can th
        gpu01  gpu02  gpu03  gpu04
 ```
 
+## Documentation
+
+The full documentation lives in [`docs/`](docs/index.md) and is also served by the simulator:
+open the **Docs** page in the UI (`http://127.0.0.1:8080/ui/#/docs`), including from the container
+image. It covers getting started, Docker, the UI, writing topologies, the example designs, every
+device API, how the fabric engine decides, BGP/EVPN/ECMP, NAT, LAG/MCLAG, RoCE, the control API,
+building and testing a GPUaaS control plane, troubleshooting and limitations.
+
 ## Quick start
 
 ```bash

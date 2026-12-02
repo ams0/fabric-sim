@@ -1,0 +1,15 @@
+# Order of the documentation pages (rendered in the UI under "Docs" and at /sim/docs).
+# Each page's title is its first "# " heading.
+sections:
+  - title: Getting started
+    pages: [index, getting-started, docker, ui]
+  - title: Topologies
+    pages: [topologies, examples, generator]
+  - title: Devices
+    pages: [sonic, srx, gpu-nodes, ssh-cli]
+  - title: How the fabric works
+    pages: [fabric-engine, routing, nat, lag-mclag, roce]
+  - title: Building on fabric-sim
+    pages: [control-api, gpuaas-guide, testing]
+  - title: Reference
+    pages: [troubleshooting, limitations, development]

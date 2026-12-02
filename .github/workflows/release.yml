@@ -120,6 +120,7 @@ jobs:
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/sim/status > /dev/null && break; sleep 1; done
           curl -sf http://127.0.0.1:8080/ui/ | grep -q "Fabric Sim Console"
           curl -sf http://127.0.0.1:8080/sim/examples | grep -q evpn-vxlan
+          curl -sf http://127.0.0.1:8080/sim/docs/getting-started | grep -q "Getting started"
           curl -sf -u root:0penBmc http://127.0.0.1:9201/redfish/v1/Systems/1 | grep -q PowerState
           docker exec sim python examples/tenant_isolation.py
           timeout 3 bash -c '</dev/tcp/127.0.0.1/8300'

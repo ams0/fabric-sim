@@ -14,6 +14,7 @@ LABEL org.opencontainers.image.title="fabric-sim" \
       org.opencontainers.image.description="Simulated SONiC switches, SRX firewalls and GPU nodes with web UI" \
       org.opencontainers.image.source="https://github.com/ams0/fabric-sim"
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 FABRIC_SIM_TOPOLOGIES=/app/topologies \
+    FABRIC_SIM_DOCS=/app/docs \
     FABRIC_SIM_HOST=0.0.0.0
 WORKDIR /app
 COPY pyproject.toml README.md ./
@@ -22,6 +23,7 @@ COPY --from=ui /src/fabricsim/ui_dist ./fabricsim/ui_dist
 RUN pip install --no-cache-dir . && useradd --create-home --uid 10001 sim
 COPY topologies ./topologies
 COPY examples ./examples
+COPY docs ./docs
 USER sim
 # 8080 = UI + control API; 9001-9300 = per-device HTTP APIs; 8300-8399 = SRX NETCONF/SSH;
 # 50050-50199 = SONiC gNMI; 2200-2399 = device CLIs over SSH (as set in the topology)

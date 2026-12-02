@@ -273,3 +273,8 @@ export interface Example {
   description: string
   spec: TopologySpec
 }
+
+export interface DocsToc {
+  available: boolean
+  sections: { title: string; pages: { slug: string; title: string }[] }[]
+}
