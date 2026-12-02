@@ -5,6 +5,16 @@ release automatically (`.github/workflows/release.yml`): CI runs, the container 
 as `ghcr.io/ams0/fabric-sim:X.Y.Z` and `:X.Y`, and the tag and GitHub Release are created with
 the entry below as the notes. Bump `version` in `pyproject.toml` to match first.
 
+## v0.5.1 - 2026-12-02
+
+- **UI**: the device inspector's Settings tab now shows a copyable `ssh -p <port> <user>@<host>`
+  command, and labels the management IP as simulated and not reachable. SSH ports are served on
+  the host running the simulator, not on the management IPs.
+- **Docs**: `docker run` examples pass the port flags inline, so they work in zsh (the macOS
+  default shell), and explain where to SSH when running in a container.
+- **CI**: container smoke tests publish only the ports they probe, so a busy port on the runner
+  no longer fails the build.
+
 ## v0.5.0 - 2026-12-01
 
 - **SRX NAT**: source NAT (interface, pool or off), destination NAT (pool plus port) and static
