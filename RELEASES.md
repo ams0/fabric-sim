@@ -5,6 +5,28 @@ release automatically (`.github/workflows/release.yml`): CI runs, the container 
 as `ghcr.io/ams0/fabric-sim:X.Y.Z` and `:X.Y`, and the tag and GitHub Release are created with
 the entry below as the notes. Bump `version` in `pyproject.toml` to match first.
 
+## v0.6.0 - 2026-12-02
+
+- **Example topologies**: seven ready-made designs with 2 frontend switches, 2 SRX firewalls and
+  4-8 GPU nodes, configured from day 0 (tenants, gateways, firewall policy, NAT). Each file has
+  a diagram, the design notes, the expected reachability and a "Try:" experiment, and a test
+  checks that behaviour.
+  - `vlans-l2`: L2 switches, a firewall per tenant as gateway, SNAT and a DNAT-published service.
+  - `mclag-two-tier-fw`: MCLAG pair with dual-homed bonded nodes, internal plus edge firewall.
+  - `evpn-vxlan`: BGP EVPN stretching tenant VLANs between two leaves over an ECMP underlay.
+  - `evpn-irb-vrf`: symmetric IRB with tenant VRFs, anycast gateways and type-5 routes.
+  - `l3-ecmp-firewalls`: routed access with numbered eBGP and ECMP across both firewalls.
+  - `anycast-gw-acl`: anycast gateway on the switches, tenant isolation with SONiC ACLs.
+  - `frontend-backend-roce`: frontend plus rail-optimised lossless RoCE backend.
+- **Loading examples**: an *Examples* picker in the UI toolbar, `fabric-sim examples`,
+  `fabric-sim serve <name>` (also in the container), and `GET /sim/examples[/{id}]`.
+- **Topology files**: SONiC `roce_qos: [ports] | all` pre-loads the lossless RoCE template.
+- **Changed**: applying a topology with "Keep device config" keeps a device's live config only
+  while its day-0 config in the spec is unchanged; devices that come with new day-0 config
+  (for example from another example) start from it.
+- **Fix**: on BGP switches, a routed port that goes down withdraws its connected route, so
+  static ECMP next hops behind it fail over.
+
 ## v0.5.1 - 2026-12-02
 
 - **UI**: the device inspector's Settings tab now shows a copyable `ssh -p <port> <user>@<host>`

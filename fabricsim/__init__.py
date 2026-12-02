@@ -1,3 +1,3 @@
 """fabric-sim: simulated SONiC switches, Juniper SRX firewalls and GPU nodes."""
 
-__version__ = "0.5.1"
+__version__ = "0.6.0"
