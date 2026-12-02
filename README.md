@@ -27,6 +27,38 @@ python examples/tenant_isolation.py             # onboard 2 tenants, print reach
 pytest
 ```
 
+## Example topologies
+
+`topologies/` holds ready-made designs. Every one except `default` has 2 frontend switches,
+2 SRX firewalls and 4–8 GPU nodes, and ships fully configured from day 0: tenants, gateways,
+firewall policy and NAT are already in place, so the reachability matrix tells the story as
+soon as it loads. Each file starts with a diagram, the design notes and the reachability you
+should expect, plus a "Try:" experiment.
+
+| Example | Design | What it shows |
+|---|---|---|
+| `default` | 1 spine, 2 leaves, border firewall, 4 nodes | factory config: program it yourself (`examples/tenant_isolation.py`) |
+| `vlans-l2` | 2 L2 switches with an 802.1Q trunk, one firewall per tenant | firewall-on-a-stick gateways, SNAT, a DNAT-published inference endpoint |
+| `mclag-two-tier-fw` | MCLAG pair, 6 dual-homed nodes (LACP bonds) | internal firewall (tenant zones + shared storage) behind an edge NAT firewall; bond failover |
+| `evpn-vxlan` | 2 leaves, eBGP unnumbered over 2 links, 8 nodes | EVPN type-3 VNI stretch, ECMP underlay, per-tenant firewalls on different leaves |
+| `evpn-irb-vrf` | same underlay, tenant VRFs with L3VNIs | symmetric IRB: anycast gateways, type-5 routes, VRF default route to each tenant's firewall |
+| `l3-ecmp-firewalls` | routed access, per-rack subnets, numbered eBGP | ECMP rack to rack and across two firewalls, with failover when a firewall link drops |
+| `anycast-gw-acl` | anycast gateway on both switches, 6 nodes | tenant isolation with stateless SONiC ACLs, firewalls only north-south (ECMP) |
+| `frontend-backend-roce` | frontend + 2 rail switches, 4 nodes | per-tenant isolation on the frontend and a lossless RoCE backend (`roce_qos`) |
+
+Load one in any of these ways:
+* **UI:** *Examples* in the topology toolbar shows each design's diagram and notes. *Load into
+  draft*, then *Apply*.
+* **CLI:** pass the name instead of a path: `fabric-sim serve evpn-vxlan`. `fabric-sim examples`
+  lists them.
+* **Container:** `docker run ... ghcr.io/ams0/fabric-sim:latest serve evpn-vxlan --host 0.0.0.0`
+* **API:** `GET /sim/examples` lists them, `GET /sim/examples/{id}` returns one; `PUT` its
+  `spec` to `/sim/topology/spec`.
+
+Applying a topology keeps each device's live configuration only while its day-0 config in the
+spec (`config_db`, `initial_config`, `roce_qos`, `bonds`, NIC addresses) is unchanged. A device
+that comes with new day-0 config, such as `sw1` in a different example, starts from it.
+
 ### Container image
 
 CI publishes a ready-to-run image (UI, control API and all device simulators) to GitHub Container
@@ -92,7 +124,8 @@ Actions → Release → Run workflow.
 * a canvas with a floating toolbar
 * an inspector with Settings, Live and Cables tabs
 
-Everything it does goes through the `/sim` API.
+Everything it does goes through the `/sim` API. The toolbar's *Generate* builds a leaf/spine
+pod, and *Examples* loads one of the [example topologies](#example-topologies).
 
 The UI has **light and dark themes**, switched from the sidebar (Light / Dark / Auto). Auto
 follows the OS setting. The choice is remembered per browser and applied before first paint.
@@ -313,7 +346,8 @@ storage and similar services.
 | | |
 |---|---|
 | `GET /sim/topology`, `/sim/devices`, `/sim/status` | inventory, ports and oper state, credentials, links, listener state |
-| `GET/PUT /sim/topology/spec?preserve_state=true`, `POST /sim/topology/validate` | read, hot-apply or validate the topology spec |
+| `GET/PUT /sim/topology/spec?preserve_state=true`, `POST /sim/topology/validate` | read, hot-apply or validate the topology spec; `preserve_state` keeps live device config unless a device's day-0 config changed |
+| `GET /sim/examples`, `GET /sim/examples/{id}` | example topologies: titles, diagrams and notes, and the spec to apply |
 | `GET /sim/catalog`, `POST /sim/generate` | available SKUs, models and versions; Clos generator |
 | `POST /sim/devices/{name}/power` `{"action":"on\|off\|cycle"}`, `GET /sim/devices/{name}/config` | GPU power, running config |
 | `WS /sim/devices/{name}/terminal?cols=&rows=` | browser terminal: JSON `{"type":"input","data":..}` / `{"type":"resize","cols":..,"rows":..}` in, terminal bytes out |
@@ -389,18 +423,21 @@ Sources and destinations can be `device`, `device:nic` or an IP address.
   tables, VXLAN underlay QoS.
 
 ## Writing topologies
-See `topologies/default.yaml`. Device fields are `name`, `type` (`sonic|srx|gpu_node|host`),
+See `topologies/` for complete examples. Device fields are `name`, `type` (`sonic|srx|gpu_node|host`),
 `port`, `ssh_port`, `mgmt_ip`, `auth: {username, password, enabled}` and
 `ssh: {username, password}`. Each type also has its own options:
 * **sonic:** `hwsku` (sets the port count and speed), `version`, `role`, `ports`, `asn`,
-  `loopback`, `gnmi_port`, `config_db` (initial overlay)
+  `loopback`, `gnmi_port`, `config_db` (initial CONFIG_DB overlay), `roce_qos` (a list of
+  ports, or `all`: pre-loads the lossless RoCE template, i.e. DSCP 26 to TC 3, PFC on priority 3
+  and ECN/WRED, on those ports)
 * **srx:** `model` (sets the interface list), `version`, `interfaces`, `netconf_port`,
   `initial_config` (set commands)
 * **gpu_node:**
   * GPUs: `gpu_model` and `gpus` (count), with `gpu_memory_mib` as an override
   * compute: `model` (server), `cpu_model`, `cpu_sockets`, `cpu_cores`, `memory_gib`
-  * NICs: `nics` (each optionally with `qos`), or a `nic_profile` preset
-  * `bonds`: bonds present at boot
+  * NICs: `nics` (each optionally with `qos`, plus `address`, `gateway` and `vlan` to come up
+    configured), or a `nic_profile` preset
+  * `bonds`: bonds present at boot (`name`, `mode`, `members`, optional `address`/`gateway`)
   * other: `power`, `os`, `bmc_firmware`, `provision_seconds`
 
 Extra keys such as `ui: {x, y}` (canvas position) are ignored by the simulator.

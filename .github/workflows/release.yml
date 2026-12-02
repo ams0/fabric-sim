@@ -119,6 +119,7 @@ jobs:
           docker run -d --name sim -p 8080:8080 -p 9201:9201 -p 8300:8300 -p 50052:50052 -p 2221:2221 fabric-sim:release-test
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/sim/status > /dev/null && break; sleep 1; done
           curl -sf http://127.0.0.1:8080/ui/ | grep -q "Fabric Sim Console"
+          curl -sf http://127.0.0.1:8080/sim/examples | grep -q evpn-vxlan
           curl -sf -u root:0penBmc http://127.0.0.1:9201/redfish/v1/Systems/1 | grep -q PowerState
           docker exec sim python examples/tenant_isolation.py
           timeout 3 bash -c '</dev/tcp/127.0.0.1/8300'

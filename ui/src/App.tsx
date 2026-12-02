@@ -5,7 +5,7 @@ import { api } from './api'
 import type { Catalog, DeviceSpec, SimStatus, Selection, TopologySpec } from './types'
 import { TopologyCanvas } from './components/TopologyCanvas'
 import { DeviceInspector, EmptyInspector, LinkInspector } from './components/Inspector'
-import { GeneratorDialog, Modal } from './components/Dialogs'
+import { ExamplesDialog, GeneratorDialog, Modal } from './components/Dialogs'
 import { ReachabilityView } from './components/ReachabilityView'
 import { DevicesView } from './components/DevicesView'
 import { RoutingView } from './components/RoutingView'
@@ -16,7 +16,7 @@ import { ThemeSwitcher, useTheme } from './theme'
 const TerminalDock = lazy(() => import('./components/Terminal').then((m) => ({ default: m.TerminalDock })))
 import {
   BookOpen, CircleCheck, GitFork, CircleDot, Cpu, Download, Globe, LayoutGrid, Network, Redo2, Rocket, RotateCcw, Route, Server,
-  Shield, Sparkles, Tags, TriangleAlert, Undo2, Upload, Waypoints,
+  LibraryBig, Shield, Sparkles, Tags, TriangleAlert, Undo2, Upload, Waypoints,
 } from 'lucide-react'
 import { autoLayout, invalidLinks, linkEnds, needsLayout, newDevice, nicName, removeDevices, renameDevice, splitEnd } from './topology'
 
@@ -46,6 +46,7 @@ export default function App() {
   const [showGen, setShowGen] = useState(false)
   const [showPortLabels, setShowPortLabels] = useState(false)
   const [preserve, setPreserve] = useState(true)
+  const [showExamples, setShowExamples] = useState(false)
   const [busy, setBusy] = useState(false)
   const [configView, setConfigView] = useState<{ name: string; data: Record<string, unknown> } | null>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
@@ -354,6 +355,9 @@ export default function App() {
                   <button className="tb-btn accent" data-tip="Generate a leaf/spine pod" onClick={() => setShowGen(true)} disabled={!catalog}>
                     <Sparkles size={17} /><span>Generate</span>
                   </button>
+                  <button className="tb-btn" data-tip="Example topologies" onClick={() => setShowExamples(true)}>
+                    <LibraryBig size={17} /><span>Examples</span>
+                  </button>
                 </div>
                 <div className="tb-group">
                   <button className="tb-btn" data-tip="Add SONiC switch" onClick={() => addDevice('sonic')}><Network size={17} /></button>
@@ -457,6 +461,21 @@ export default function App() {
             refit()
             setShowGen(false)
             toast(`Generated ${spec.devices.length} devices. Click Apply to load them into the simulator.`)
+          }}
+        />
+      )}
+      {showExamples && (
+        <ExamplesDialog
+          onClose={() => setShowExamples(false)}
+          onLoad={async (id) => {
+            const ex = await api.example(id)
+            const spec = ex.spec
+            spec.links = spec.links ?? []
+            setDraft(needsLayout(spec) ? autoLayout(spec) : spec)
+            setSelection(null)
+            refit()
+            setShowExamples(false)
+            toast(`Loaded "${id}" (${spec.devices.length} devices). Click Apply to run it.`)
           }}
         />
       )}

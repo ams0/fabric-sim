@@ -23,7 +23,8 @@ Model (deliberately simplified, but driven only by real device config):
   Return traffic is allowed statefully (policies are not re-evaluated).
 * **SONiC ACLs**: ingress L3 ACL tables bound to the port where a packet
   enters the switch, evaluated by rule PRIORITY (no match = forward).
-* No NAT, no ECMP/failover modelling, no MAC learning/flooding.
+* NAT (SRX source/destination/static, stateful) and ECMP (flow-hashed) are modelled; MAC
+  learning and flooding are not.
 """
 
 from __future__ import annotations
@@ -343,6 +344,16 @@ class FabricModel:
         return ("link", a, b, tag), None
 
     # ---- lookups -----------------------------------------------------
+    def oper_up(self, i: L3If) -> bool:
+        """Whether a switch L3 interface is up (routed ports and PortChannels need a live link)."""
+        node = i.meta.get("node")
+        if i.kind != "routed" or not node or node[0] != "routed":
+            return True
+        dev, port = node[1], node[2]
+        if port.startswith("PortChannel"):
+            return bool(self.lag.groups.get((dev, port), {}).get("oper_up"))
+        return self.sim.peer(dev, port) is not None and self.sim.devices[dev].port_oper_up(port)
+
     def in_domain(self, domain: Any, ip: Any, exclude: L3If | None = None) -> list[L3If]:
         return [i for i in self.ifs if i.domain == domain and i.ip.ip == ip and i is not exclude]
 
@@ -654,7 +665,8 @@ class Fabric:
                     continue
                 inner = self._bgp_route(m, rin, Pkt(pkt.src, ip, pkt.proto, pkt.port), depth + 1)
                 if not isinstance(inner, str) and inner[3] is None:
-                    options.append((f"{nh.label()} via {inner[0]['action'].split(' via ', 1)[-1]}",
+                    via = inner[0]["action"].split(" via ", 1)[-1].rsplit(" (VRF", 1)[0]
+                    options.append((f"{nh.label()} via {via}",
                                     ("l2", inner[1], inner[2], inner[5])))
             elif nh.kind == "iface":
                 port_if = next((i for i in mine if i.meta.get("node") == ("routed", dev, nh.iface)), None)

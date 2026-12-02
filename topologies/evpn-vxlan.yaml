@@ -1,0 +1,256 @@
+# BGP EVPN / VXLAN: tenant VLANs stretched between two leaves by the EVPN control plane.
+#
+#      fw1 (gateway A)                         fw2 (gateway B)
+#        |  VLAN 100 + 999                       |  VLAN 200 + 999
+#      leaf1 ======= 2x eBGP unnumbered ======= leaf2 ---- internet (VLAN 999)
+#      AS 65101      (ECMP underlay)           AS 65102
+#      VTEP 10.0.0.11                          VTEP 10.0.0.12
+#     /   |   |   \                           /   |   |   \
+#  gpu01 gpu02 gpu03 gpu04                 gpu05 gpu06 gpu07 gpu08
+#    A     A     B     B                     A     A     B     B
+#
+# * Underlay: two routed links between the leaves, BGP unnumbered on both (asn external),
+#   loopbacks redistributed, so each VTEP reaches the other over two equal-cost paths.
+# * Overlay: l2vpn evpn on both sessions with advertise-all-vni. VLAN 100 -> VNI 10100
+#   (tenant A), VLAN 200 -> VNI 10200 (tenant B), VLAN 999 -> VNI 10999 (outside). A VNI
+#   only stretches once both leaves have exchanged EVPN type-3 routes for it.
+# * fw1 (on leaf1) is tenant A's gateway, fw2 (on leaf2) tenant B's; both source-NAT onto
+#   the outside VLAN, where the internet host lives.
+#
+# Expected: 4 BGP sessions Established (Routing page), remote VTEPs for all three VNIs.
+# Reachability (ICMP): A <-> A and B <-> B yes, also across leaves; A <-> B no; GPU nodes ->
+# internet yes; internet -> GPU nodes no. Try: shut one leaf-leaf link and trace again (ECMP
+# falls back to the other link), or disable the l2vpn_evpn AF on one session's peer to see
+# the VNIs stop stretching.
+name: evpn-vxlan
+
+devices:
+  - name: leaf1
+    type: sonic
+    port: 9001
+    ssh_port: 2201
+    gnmi_port: 50051
+    mgmt_ip: 192.168.0.11
+    role: LeafRouter
+    asn: 65101
+    loopback: 10.0.0.11/32
+    config_db:
+      INTERFACE:                      # routed, unnumbered links to the other leaf
+        Ethernet120: {}
+        Ethernet124: {}
+      BGP_GLOBALS:
+        default: {local_asn: "65101", router_id: 10.0.0.11}
+      BGP_GLOBALS_AF:
+        "default|ipv4_unicast": {}
+        "default|l2vpn_evpn": {advertise-all-vni: "true"}
+      ROUTE_REDISTRIBUTE:
+        "default|connected|bgp|ipv4": {}
+      BGP_NEIGHBOR:
+        "default|Ethernet120": {asn: external, admin_status: up}
+        "default|Ethernet124": {asn: external, admin_status: up}
+      BGP_NEIGHBOR_AF:
+        "default|Ethernet120|ipv4_unicast": {admin_status: "true"}
+        "default|Ethernet120|l2vpn_evpn": {admin_status: "true"}
+        "default|Ethernet124|ipv4_unicast": {admin_status: "true"}
+        "default|Ethernet124|l2vpn_evpn": {admin_status: "true"}
+      VXLAN_TUNNEL:
+        vtep1: {src_ip: 10.0.0.11}
+      VXLAN_EVPN_NVO:
+        nvo1: {source_vtep: vtep1}
+      VXLAN_TUNNEL_MAP:
+        "vtep1|map_10100_Vlan100": {vlan: Vlan100, vni: "10100"}
+        "vtep1|map_10200_Vlan200": {vlan: Vlan200, vni: "10200"}
+        "vtep1|map_10999_Vlan999": {vlan: Vlan999, vni: "10999"}
+      VLAN:
+        Vlan100: {vlanid: "100"}
+        Vlan200: {vlanid: "200"}
+        Vlan999: {vlanid: "999"}
+      VLAN_MEMBER:
+        "Vlan100|Ethernet0": {tagging_mode: untagged}   # gpu01
+        "Vlan100|Ethernet4": {tagging_mode: untagged}   # gpu02
+        "Vlan200|Ethernet8": {tagging_mode: untagged}   # gpu03
+        "Vlan200|Ethernet12": {tagging_mode: untagged}  # gpu04
+        "Vlan100|Ethernet112": {tagging_mode: tagged}   # fw1 trunk
+        "Vlan999|Ethernet112": {tagging_mode: tagged}
+
+  - name: leaf2
+    type: sonic
+    port: 9002
+    ssh_port: 2202
+    gnmi_port: 50052
+    mgmt_ip: 192.168.0.12
+    role: LeafRouter
+    asn: 65102
+    loopback: 10.0.0.12/32
+    config_db:
+      INTERFACE:                      # routed, unnumbered links to the other leaf
+        Ethernet120: {}
+        Ethernet124: {}
+      BGP_GLOBALS:
+        default: {local_asn: "65102", router_id: 10.0.0.12}
+      BGP_GLOBALS_AF:
+        "default|ipv4_unicast": {}
+        "default|l2vpn_evpn": {advertise-all-vni: "true"}
+      ROUTE_REDISTRIBUTE:
+        "default|connected|bgp|ipv4": {}
+      BGP_NEIGHBOR:
+        "default|Ethernet120": {asn: external, admin_status: up}
+        "default|Ethernet124": {asn: external, admin_status: up}
+      BGP_NEIGHBOR_AF:
+        "default|Ethernet120|ipv4_unicast": {admin_status: "true"}
+        "default|Ethernet120|l2vpn_evpn": {admin_status: "true"}
+        "default|Ethernet124|ipv4_unicast": {admin_status: "true"}
+        "default|Ethernet124|l2vpn_evpn": {admin_status: "true"}
+      VXLAN_TUNNEL:
+        vtep1: {src_ip: 10.0.0.12}
+      VXLAN_EVPN_NVO:
+        nvo1: {source_vtep: vtep1}
+      VXLAN_TUNNEL_MAP:
+        "vtep1|map_10100_Vlan100": {vlan: Vlan100, vni: "10100"}
+        "vtep1|map_10200_Vlan200": {vlan: Vlan200, vni: "10200"}
+        "vtep1|map_10999_Vlan999": {vlan: Vlan999, vni: "10999"}
+      VLAN:
+        Vlan100: {vlanid: "100"}
+        Vlan200: {vlanid: "200"}
+        Vlan999: {vlanid: "999"}
+      VLAN_MEMBER:
+        "Vlan100|Ethernet0": {tagging_mode: untagged}   # gpu05
+        "Vlan100|Ethernet4": {tagging_mode: untagged}   # gpu06
+        "Vlan200|Ethernet8": {tagging_mode: untagged}   # gpu07
+        "Vlan200|Ethernet12": {tagging_mode: untagged}  # gpu08
+        "Vlan999|Ethernet108": {tagging_mode: untagged} # internet
+        "Vlan200|Ethernet112": {tagging_mode: tagged}   # fw2 trunk
+        "Vlan999|Ethernet112": {tagging_mode: tagged}
+
+  - name: fw1
+    type: srx
+    model: SRX4600
+    port: 9100
+    netconf_port: 8300
+    ssh_port: 2210
+    mgmt_ip: 192.168.0.21
+    initial_config: |
+      set interfaces xe-0/0/0 vlan-tagging
+      set interfaces xe-0/0/0 unit 100 vlan-id 100
+      set interfaces xe-0/0/0 unit 100 family inet address 10.100.0.1/24
+      set interfaces xe-0/0/0 unit 999 vlan-id 999
+      set interfaces xe-0/0/0 unit 999 family inet address 203.0.113.1/24
+      set security zones security-zone tenant-a interfaces xe-0/0/0.100 host-inbound-traffic system-services ping
+      set security zones security-zone untrust interfaces xe-0/0/0.999
+      set security policies from-zone tenant-a to-zone untrust policy internet match source-address any
+      set security policies from-zone tenant-a to-zone untrust policy internet match destination-address any
+      set security policies from-zone tenant-a to-zone untrust policy internet match application any
+      set security policies from-zone tenant-a to-zone untrust policy internet then permit
+      set security nat source rule-set outbound from zone tenant-a
+      set security nat source rule-set outbound to zone untrust
+      set security nat source rule-set outbound rule snat match source-address 10.100.0.0/24
+      set security nat source rule-set outbound rule snat then source-nat interface
+
+  - name: fw2
+    type: srx
+    model: SRX4600
+    port: 9101
+    netconf_port: 8301
+    ssh_port: 2211
+    mgmt_ip: 192.168.0.22
+    initial_config: |
+      set interfaces xe-0/0/0 vlan-tagging
+      set interfaces xe-0/0/0 unit 200 vlan-id 200
+      set interfaces xe-0/0/0 unit 200 family inet address 10.200.0.1/24
+      set interfaces xe-0/0/0 unit 999 vlan-id 999
+      set interfaces xe-0/0/0 unit 999 family inet address 203.0.113.2/24
+      set security zones security-zone tenant-b interfaces xe-0/0/0.200 host-inbound-traffic system-services ping
+      set security zones security-zone untrust interfaces xe-0/0/0.999
+      set security policies from-zone tenant-b to-zone untrust policy internet match source-address any
+      set security policies from-zone tenant-b to-zone untrust policy internet match destination-address any
+      set security policies from-zone tenant-b to-zone untrust policy internet match application any
+      set security policies from-zone tenant-b to-zone untrust policy internet then permit
+      set security nat source rule-set outbound from zone tenant-b
+      set security nat source rule-set outbound to zone untrust
+      set security nat source rule-set outbound rule snat match source-address 10.200.0.0/24
+      set security nat source rule-set outbound rule snat then source-nat interface
+
+  - name: gpu01
+    type: gpu_node
+    port: 9201
+    ssh_port: 2221
+    mgmt_ip: 192.168.1.1
+    gpus: 8
+    gpu_model: H200
+    nics: [{name: eth0, address: 10.100.0.11/24, gateway: 10.100.0.1}]
+  - name: gpu02
+    type: gpu_node
+    port: 9202
+    ssh_port: 2222
+    mgmt_ip: 192.168.1.2
+    gpus: 8
+    gpu_model: H200
+    nics: [{name: eth0, address: 10.100.0.12/24, gateway: 10.100.0.1}]
+  - name: gpu03
+    type: gpu_node
+    port: 9203
+    ssh_port: 2223
+    mgmt_ip: 192.168.1.3
+    gpus: 8
+    gpu_model: H200
+    nics: [{name: eth0, address: 10.200.0.13/24, gateway: 10.200.0.1}]
+  - name: gpu04
+    type: gpu_node
+    port: 9204
+    ssh_port: 2224
+    mgmt_ip: 192.168.1.4
+    gpus: 8
+    gpu_model: H200
+    nics: [{name: eth0, address: 10.200.0.14/24, gateway: 10.200.0.1}]
+  - name: gpu05
+    type: gpu_node
+    port: 9205
+    ssh_port: 2225
+    mgmt_ip: 192.168.1.5
+    gpus: 8
+    gpu_model: H200
+    nics: [{name: eth0, address: 10.100.0.15/24, gateway: 10.100.0.1}]
+  - name: gpu06
+    type: gpu_node
+    port: 9206
+    ssh_port: 2226
+    mgmt_ip: 192.168.1.6
+    gpus: 8
+    gpu_model: H200
+    nics: [{name: eth0, address: 10.100.0.16/24, gateway: 10.100.0.1}]
+  - name: gpu07
+    type: gpu_node
+    port: 9207
+    ssh_port: 2227
+    mgmt_ip: 192.168.1.7
+    gpus: 8
+    gpu_model: H200
+    nics: [{name: eth0, address: 10.200.0.17/24, gateway: 10.200.0.1}]
+  - name: gpu08
+    type: gpu_node
+    port: 9208
+    ssh_port: 2228
+    mgmt_ip: 192.168.1.8
+    gpus: 8
+    gpu_model: H200
+    nics: [{name: eth0, address: 10.200.0.18/24, gateway: 10.200.0.1}]
+
+  - name: internet
+    type: host
+    ssh_port: 2230
+    nics: [{name: eth0, address: 203.0.113.10/24, gateway: 203.0.113.1}]
+
+links:
+  - [leaf1:Ethernet120, leaf2:Ethernet120]
+  - [leaf1:Ethernet124, leaf2:Ethernet124]
+  - [leaf1:Ethernet112, fw1:xe-0/0/0]
+  - [leaf2:Ethernet112, fw2:xe-0/0/0]
+  - [leaf2:Ethernet108, internet:eth0]
+  - [gpu01:eth0, leaf1:Ethernet0]
+  - [gpu02:eth0, leaf1:Ethernet4]
+  - [gpu03:eth0, leaf1:Ethernet8]
+  - [gpu04:eth0, leaf1:Ethernet12]
+  - [gpu05:eth0, leaf2:Ethernet0]
+  - [gpu06:eth0, leaf2:Ethernet4]
+  - [gpu07:eth0, leaf2:Ethernet8]
+  - [gpu08:eth0, leaf2:Ethernet12]

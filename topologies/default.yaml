@@ -1,5 +1,8 @@
-# Small GPU pod: 1 spine, 2 leaves (leaf2 is also the border leaf),
-# 1 SRX firewall at the border, 4 GPU nodes and an "internet" host.
+# Small GPU pod, unconfigured: 1 spine, 2 leaves, 1 border firewall, 4 GPU nodes.
+#
+# leaf2 is also the border leaf, with an SRX firewall and an "internet" host behind it.
+# Devices start with factory config: program them through their APIs (for example
+# examples/tenant_isolation.py) to build tenants.
 #
 #                 spine1
 #                /      \

@@ -255,3 +255,21 @@ export interface MatrixResult {
 }
 
 export type Selection = { kind: 'device'; name: string } | { kind: 'link'; index: number } | null
+
+export interface ExampleSummary {
+  id: string
+  file: string
+  name: string
+  title: string
+  description: string
+  devices: number
+  links: number
+  counts: { sonic: number; srx: number; gpu_node: number; host: number }
+}
+
+export interface Example {
+  id: string
+  title: string
+  description: string
+  spec: TopologySpec
+}

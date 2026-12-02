@@ -1,6 +1,7 @@
 """Command line entry point.
 
     fabric-sim serve topologies/default.yaml
+    fabric-sim serve evpn-vxlan            # an example topology by name (fabric-sim examples)
     fabric-sim generate --spines 2 --leaves 4 --gpus-per-leaf 8 > pod.yaml
 """
 
@@ -10,11 +11,13 @@ import argparse
 import asyncio
 import json
 import sys
+from pathlib import Path
 
 import uvicorn
 import yaml
 
 from .app import build_control_app
+from .examples import example_path, list_examples
 from .generator import generate
 from .runtime import Runtime
 from .simulator import Simulator
@@ -46,13 +49,14 @@ def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="fabric-sim")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve", help="run the simulator")
-    s.add_argument("topology")
+    s.add_argument("topology", help="a topology file, or an example name (see: fabric-sim examples)")
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8080)
     s.add_argument("--no-device-ports", action="store_true", help="only expose devices under /devices/<name>")
     s.add_argument("--log-level", default="warning")
     v = sub.add_parser("validate", help="load a topology and print a summary")
     v.add_argument("topology")
+    sub.add_parser("examples", help="list the example topologies")
     g = sub.add_parser("generate", help="print a generated leaf/spine topology as YAML")
     g.add_argument("--name", default="gpu-pod")
     g.add_argument("--spines", type=int, default=2)
@@ -82,7 +86,15 @@ def main(argv: list[str] | None = None) -> None:
         Simulator(spec)  # validate
         yaml.safe_dump(spec, sys.stdout, sort_keys=False, default_flow_style=None)
         return
-    sim = Simulator.from_file(args.topology)
+    if args.cmd == "examples":
+        for e in list_examples():
+            c = e["counts"]
+            print(f"{e['id']:<22} {c['sonic']:>2} sw {c['srx']:>2} fw {c['gpu_node']:>2} gpu  {e['title']}")
+        return
+    path = args.topology
+    if not Path(path).exists() and (ex := example_path(path)) is not None:
+        path = str(ex)
+    sim = Simulator.from_file(path)
     if args.cmd == "validate":
         print(json.dumps(sim.describe(), indent=2))
         return

@@ -1,0 +1,222 @@
+# L3 routed access: per-rack subnets, eBGP between the switches, ECMP across two firewalls.
+#
+#                 internet (203.0.113.10) on outside VLAN 999
+#
+#             fw1                                  fw2
+#              |  \                              /  |
+#              |      \  every firewall has   /      |
+#              |          \  a routed /31  /          |
+#              |            /  to each   \            |
+#              |        /     switch         \        |
+#             sw1 ========= 2x numbered eBGP ========= sw2
+#           AS 65101   (ECMP) + VLAN 999 L2 link   AS 65102
+#            /   \                                   /   \
+#        gpu01  gpu02                              gpu03  gpu04
+#        rack 1: 10.10.1.0/24                      rack 2: 10.10.2.0/24
+#
+# * No VLAN spans the switches except the outside segment: each switch is the gateway for
+#   its own rack subnet (SVI), the inter-switch links are routed /31s with numbered eBGP
+#   (explicit neighbor IP and remote AS) redistributing connected routes. Two links, so rack
+#   to rack traffic is ECMP.
+# * Each switch has a static default route with two next hops, fw1 and fw2: north-south
+#   flows are spread over both firewalls by the flow hash. Both firewalls source-NAT, so
+#   replies come back through the firewall that holds the session (with independent stateful
+#   firewalls, ECMP without SNAT would break return traffic).
+# * The firewalls' outside interfaces and the internet host share VLAN 999, which is
+#   bridged between the switches on its own link (pure L2, no SVI).
+#
+# Expected: 4 BGP sessions Established. Reachability (ICMP): all GPU nodes reach each other
+# and the internet; internet -> GPU nodes no. Try: trace gpu01 -> 203.0.113.10 and other
+# sources to see different flows pick different firewalls, or shut sw1's link to fw1 and
+# watch every flow move to fw2.
+name: l3-ecmp-firewalls
+
+devices:
+  - name: sw1
+    type: sonic
+    port: 9001
+    ssh_port: 2201
+    gnmi_port: 50051
+    mgmt_ip: 192.168.0.11
+    role: LeafRouter
+    asn: 65101
+    loopback: 10.0.0.11/32
+    config_db:
+      VLAN:
+        Vlan10: {vlanid: "10"}
+        Vlan999: {vlanid: "999"}
+      VLAN_MEMBER:
+        "Vlan10|Ethernet0": {tagging_mode: untagged}      # gpu01
+        "Vlan10|Ethernet4": {tagging_mode: untagged}      # gpu02
+        "Vlan999|Ethernet104": {tagging_mode: untagged}    # fw1 outside
+        "Vlan999|Ethernet108": {tagging_mode: untagged}    # outside VLAN to sw2
+        "Vlan999|Ethernet100": {tagging_mode: untagged}    # internet
+      VLAN_INTERFACE:
+        Vlan10: {}
+        "Vlan10|10.10.1.1/24": {}
+      INTERFACE:
+        Ethernet124: {}
+        "Ethernet124|10.0.12.0/31": {}             # to sw2
+        Ethernet120: {}
+        "Ethernet120|10.0.12.2/31": {}             # to sw2
+        Ethernet112: {}
+        "Ethernet112|10.0.1.0/31": {}                # to fw1
+        Ethernet116: {}
+        "Ethernet116|10.0.2.0/31": {}                # to fw2
+      BGP_GLOBALS:
+        default: {local_asn: "65101", router_id: 10.0.0.11}
+      BGP_GLOBALS_AF:
+        "default|ipv4_unicast": {}
+      ROUTE_REDISTRIBUTE:
+        "default|connected|bgp|ipv4": {}
+      BGP_NEIGHBOR:
+        "default|10.0.12.1": {asn: "65102", admin_status: up}
+        "default|10.0.12.3": {asn: "65102", admin_status: up}
+      STATIC_ROUTE:
+        "default|0.0.0.0/0": {nexthop: "10.0.1.1,10.0.2.1"}   # ECMP: fw1, fw2
+
+  - name: sw2
+    type: sonic
+    port: 9002
+    ssh_port: 2202
+    gnmi_port: 50052
+    mgmt_ip: 192.168.0.12
+    role: LeafRouter
+    asn: 65102
+    loopback: 10.0.0.12/32
+    config_db:
+      VLAN:
+        Vlan20: {vlanid: "20"}
+        Vlan999: {vlanid: "999"}
+      VLAN_MEMBER:
+        "Vlan20|Ethernet0": {tagging_mode: untagged}      # gpu03
+        "Vlan20|Ethernet4": {tagging_mode: untagged}      # gpu04
+        "Vlan999|Ethernet104": {tagging_mode: untagged}    # fw2 outside
+        "Vlan999|Ethernet108": {tagging_mode: untagged}    # outside VLAN to sw1
+      VLAN_INTERFACE:
+        Vlan20: {}
+        "Vlan20|10.10.2.1/24": {}
+      INTERFACE:
+        Ethernet124: {}
+        "Ethernet124|10.0.12.1/31": {}             # to sw1
+        Ethernet120: {}
+        "Ethernet120|10.0.12.3/31": {}             # to sw1
+        Ethernet112: {}
+        "Ethernet112|10.0.1.2/31": {}                # to fw1
+        Ethernet116: {}
+        "Ethernet116|10.0.2.2/31": {}                # to fw2
+      BGP_GLOBALS:
+        default: {local_asn: "65102", router_id: 10.0.0.12}
+      BGP_GLOBALS_AF:
+        "default|ipv4_unicast": {}
+      ROUTE_REDISTRIBUTE:
+        "default|connected|bgp|ipv4": {}
+      BGP_NEIGHBOR:
+        "default|10.0.12.0": {asn: "65101", admin_status: up}
+        "default|10.0.12.2": {asn: "65101", admin_status: up}
+      STATIC_ROUTE:
+        "default|0.0.0.0/0": {nexthop: "10.0.1.3,10.0.2.3"}   # ECMP: fw1, fw2
+
+  - name: fw1
+    type: srx
+    model: SRX4600
+    port: 9100
+    netconf_port: 8300
+    ssh_port: 2210
+    mgmt_ip: 192.168.0.21
+    initial_config: |
+      set interfaces xe-0/0/0 unit 0 family inet address 10.0.1.1/31
+      set interfaces xe-0/0/1 unit 0 family inet address 10.0.1.3/31
+      set interfaces xe-0/0/2 unit 0 family inet address 203.0.113.1/24
+      set routing-options static route 10.10.1.0/24 next-hop 10.0.1.0
+      set routing-options static route 10.10.2.0/24 next-hop 10.0.1.2
+      set security zones security-zone trust interfaces xe-0/0/0.0 host-inbound-traffic system-services ping
+      set security zones security-zone trust interfaces xe-0/0/1.0 host-inbound-traffic system-services ping
+      set security zones security-zone untrust interfaces xe-0/0/2.0
+      set security policies from-zone trust to-zone untrust policy internet match source-address any
+      set security policies from-zone trust to-zone untrust policy internet match destination-address any
+      set security policies from-zone trust to-zone untrust policy internet match application any
+      set security policies from-zone trust to-zone untrust policy internet then permit
+      set security nat source rule-set outbound from zone trust
+      set security nat source rule-set outbound to zone untrust
+      set security nat source rule-set outbound rule snat match source-address 10.10.0.0/16
+      set security nat source rule-set outbound rule snat then source-nat interface
+
+  - name: fw2
+    type: srx
+    model: SRX4600
+    port: 9101
+    netconf_port: 8301
+    ssh_port: 2211
+    mgmt_ip: 192.168.0.22
+    initial_config: |
+      set interfaces xe-0/0/0 unit 0 family inet address 10.0.2.1/31
+      set interfaces xe-0/0/1 unit 0 family inet address 10.0.2.3/31
+      set interfaces xe-0/0/2 unit 0 family inet address 203.0.113.2/24
+      set routing-options static route 10.10.1.0/24 next-hop 10.0.2.0
+      set routing-options static route 10.10.2.0/24 next-hop 10.0.2.2
+      set security zones security-zone trust interfaces xe-0/0/0.0 host-inbound-traffic system-services ping
+      set security zones security-zone trust interfaces xe-0/0/1.0 host-inbound-traffic system-services ping
+      set security zones security-zone untrust interfaces xe-0/0/2.0
+      set security policies from-zone trust to-zone untrust policy internet match source-address any
+      set security policies from-zone trust to-zone untrust policy internet match destination-address any
+      set security policies from-zone trust to-zone untrust policy internet match application any
+      set security policies from-zone trust to-zone untrust policy internet then permit
+      set security nat source rule-set outbound from zone trust
+      set security nat source rule-set outbound to zone untrust
+      set security nat source rule-set outbound rule snat match source-address 10.10.0.0/16
+      set security nat source rule-set outbound rule snat then source-nat interface
+
+  - name: gpu01
+    type: gpu_node
+    port: 9201
+    ssh_port: 2221
+    mgmt_ip: 192.168.1.1
+    gpus: 8
+    gpu_model: MI300X
+    nics: [{name: eth0, address: 10.10.1.11/24, gateway: 10.10.1.1}]
+  - name: gpu02
+    type: gpu_node
+    port: 9202
+    ssh_port: 2222
+    mgmt_ip: 192.168.1.2
+    gpus: 8
+    gpu_model: MI300X
+    nics: [{name: eth0, address: 10.10.1.12/24, gateway: 10.10.1.1}]
+  - name: gpu03
+    type: gpu_node
+    port: 9203
+    ssh_port: 2223
+    mgmt_ip: 192.168.1.3
+    gpus: 8
+    gpu_model: MI300X
+    nics: [{name: eth0, address: 10.10.2.13/24, gateway: 10.10.2.1}]
+  - name: gpu04
+    type: gpu_node
+    port: 9204
+    ssh_port: 2224
+    mgmt_ip: 192.168.1.4
+    gpus: 8
+    gpu_model: MI300X
+    nics: [{name: eth0, address: 10.10.2.14/24, gateway: 10.10.2.1}]
+
+  - name: internet
+    type: host
+    ssh_port: 2230
+    nics: [{name: eth0, address: 203.0.113.10/24, gateway: 203.0.113.1}]
+
+links:
+  - [sw1:Ethernet124, sw2:Ethernet124]
+  - [sw1:Ethernet120, sw2:Ethernet120]
+  - [sw1:Ethernet108, sw2:Ethernet108]   # outside VLAN 999
+  - [sw1:Ethernet112, fw1:xe-0/0/0]
+  - [sw2:Ethernet112, fw1:xe-0/0/1]
+  - [sw1:Ethernet116, fw2:xe-0/0/0]
+  - [sw2:Ethernet116, fw2:xe-0/0/1]
+  - [sw1:Ethernet104, fw1:xe-0/0/2]
+  - [sw2:Ethernet104, fw2:xe-0/0/2]
+  - [sw1:Ethernet100, internet:eth0]
+  - [gpu01:eth0, sw1:Ethernet0]
+  - [gpu02:eth0, sw1:Ethernet4]
+  - [gpu03:eth0, sw2:Ethernet0]
+  - [gpu04:eth0, sw2:Ethernet4]

@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import __version__
 from .catalog import catalog
+from .examples import list_examples, load_example
 from .devices.gpu import EndpointDevice, GpuNode
 from .devices.srx import SrxFirewall
 from .generator import generate
@@ -70,6 +71,17 @@ def build_control_app(target: Simulator | Runtime) -> FastAPI:
         except (TopologyError, ValueError, KeyError, TypeError) as e:
             return {"valid": False, "error": str(e)}
         return {"valid": True, "devices": len(new.devices), "links": len(new.links)}
+
+    @app.get("/sim/examples")
+    async def examples():
+        return list_examples()
+
+    @app.get("/sim/examples/{example_id}")
+    async def example(example_id: str):
+        ex = load_example(example_id)
+        if ex is None:
+            raise HTTPException(404, f"unknown example {example_id}")
+        return ex
 
     @app.post("/sim/generate")
     async def gen(params: dict[str, Any] = Body(default={})):

@@ -170,7 +170,8 @@ def compute(m: "FabricModel") -> ControlPlane:
     def local_routes(dev: str, vrf: str) -> dict[str, Route]:
         out: dict[str, Route] = {}
         for i in ifs_by_dev.get(dev, []):
-            if i.kind in ("svi", "routed", "loopback") and vrf_of(i) == vrf and not i.meta.get("unnumbered"):
+            if (i.kind in ("svi", "routed", "loopback") and vrf_of(i) == vrf and not i.meta.get("unnumbered")
+                    and m.oper_up(i)):  # a down routed port withdraws its connected route
                 net = i.ip.network
                 out[str(net)] = Route(net, "C", (NextHop("connected", iface=i.id.split(":", 1)[1]),), origin=dev)
         db = switches[dev].config_db

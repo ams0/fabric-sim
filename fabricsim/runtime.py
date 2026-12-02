@@ -22,6 +22,18 @@ from .simulator import Simulator, TopologyError
 log = logging.getLogger("fabricsim")
 
 
+DAY0_KEYS = ("config_db", "initial_config", "roce_qos", "bonds")
+
+
+def day0(spec: dict[str, Any]) -> dict[str, Any]:
+    """The parts of a device spec that define its initial configuration."""
+    out = {k: spec.get(k) for k in DAY0_KEYS}
+    out["nic_addresses"] = [
+        {k: n.get(k) for k in ("name", "address", "gateway", "vlan")}
+        for n in spec.get("nics") or [] if isinstance(n, dict)]
+    return out
+
+
 class _NoSignalServer(uvicorn.Server):
     """Device listeners must not steal SIGINT/SIGTERM from the control server."""
 
@@ -71,7 +83,9 @@ class Runtime:
             old = self.sim
             for name, d in new.devices.items():
                 od = old.devices.get(name)
-                if od is not None and od.type == d.type:
+                # carry live state only when the spec's day-0 config for this device is unchanged:
+                # a device with new initial config (e.g. a different example topology) starts fresh
+                if od is not None and od.type == d.type and day0(od.spec) == day0(d.spec):
                     try:
                         d.import_state(od.export_state())
                     except Exception as e:  # noqa: BLE001 - keep fresh state if incompatible

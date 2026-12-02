@@ -1,4 +1,4 @@
-import type { BgpSession, Catalog, DeviceRouting, MatrixResult, SimStatus, TopologySpec, TraceResult } from './types'
+import type { BgpSession, Catalog, DeviceRouting, Example, ExampleSummary, MatrixResult, SimStatus, TopologySpec, TraceResult } from './types'
 
 async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, {
@@ -28,6 +28,8 @@ export const api = {
     call<{ valid: boolean; error?: string; devices?: number; links?: number }>('POST', '/sim/topology/validate', spec),
   apply: (spec: TopologySpec, preserve: boolean) =>
     call<{ generation: number }>('PUT', `/sim/topology/spec?preserve_state=${preserve}`, spec),
+  examples: () => call<ExampleSummary[]>('GET', '/sim/examples'),
+  example: (id: string) => call<Example>('GET', `/sim/examples/${encodeURIComponent(id)}`),
   generate: (params: Record<string, unknown>) => call<TopologySpec>('POST', '/sim/generate', params),
   setLink: (id: string, up: boolean) => call('POST', `/sim/links/${encodeURIComponent(id)}/${up ? 'up' : 'down'}`),
   power: (name: string, action: 'on' | 'off' | 'cycle') =>

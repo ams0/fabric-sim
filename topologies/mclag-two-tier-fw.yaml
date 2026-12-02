@@ -1,0 +1,282 @@
+# MCLAG pair with dual-homed GPU nodes and a two-tier firewall design.
+#
+#                               internet (203.0.113.10)
+#                                   |
+#                                  fw2      edge firewall: source NAT to the internet
+#                                   |       VLAN 900 transit 10.255.0.0/29
+#   fw1 ---- sw1 ==== peer-link ==== sw2 ---- storage1 (VLAN 300)
+#   internal    \    PortChannel99   /
+#   firewall     bond0 (802.3ad) of gpu01..gpu06, one leg on each switch
+#
+# * sw1 + sw2 form MCLAG domain 1. Every GPU node bonds eth0 (to sw1) and eth1 (to sw2) as
+#   bond0; PortChannel1..6 are MCLAG interfaces, so each bond bundles on both switches.
+# * Tenant A: gpu01-03 on VLAN 100 (10.100.0.0/24); tenant B: gpu04-06 on VLAN 200
+#   (10.200.0.0/24); shared storage on VLAN 300 (10.30.0.0/24).
+# * fw1 (internal) is the gateway for every tenant VLAN and the storage VLAN, one zone each.
+#   Tenants may reach storage (ICMP + NFS) and the internet, never each other.
+# * fw2 (edge) sits between fw1 and the internet on transit VLAN 900 and source-NATs
+#   everything to its outside address. fw1 does no NAT.
+#
+# Expected reachability (ICMP): A <-> A and B <-> B yes; A <-> B no; every GPU node ->
+# storage1 and internet yes; storage1 -> GPU nodes no (no policy back into tenants);
+# internet -> anything no. Try: trace gpu01 -> 203.0.113.10 (two firewalls, one NAT), and
+# fail one leg of a bond (Topology page) - traffic keeps flowing over the other switch.
+name: mclag-two-tier-fw
+
+devices:
+  - name: sw1
+    type: sonic
+    port: 9001
+    ssh_port: 2201
+    gnmi_port: 50051
+    mgmt_ip: 192.168.0.11
+    role: LeafRouter
+    config_db:
+      PORTCHANNEL:
+        PortChannel99: {admin_status: up, min_links: "1", mtu: "9100"}   # peer-link
+        PortChannel1: {admin_status: up, min_links: "1", mtu: "9100"}
+        PortChannel2: {admin_status: up, min_links: "1", mtu: "9100"}
+        PortChannel3: {admin_status: up, min_links: "1", mtu: "9100"}
+        PortChannel4: {admin_status: up, min_links: "1", mtu: "9100"}
+        PortChannel5: {admin_status: up, min_links: "1", mtu: "9100"}
+        PortChannel6: {admin_status: up, min_links: "1", mtu: "9100"}
+      PORTCHANNEL_MEMBER:
+        "PortChannel99|Ethernet124": {}
+        "PortChannel99|Ethernet116": {}
+        "PortChannel1|Ethernet0": {}
+        "PortChannel2|Ethernet4": {}
+        "PortChannel3|Ethernet8": {}
+        "PortChannel4|Ethernet12": {}
+        "PortChannel5|Ethernet16": {}
+        "PortChannel6|Ethernet20": {}
+      MCLAG_DOMAIN:
+        "1": {source_ip: 10.254.0.1, peer_ip: 10.254.0.2, peer_link: PortChannel99}
+      MCLAG_INTERFACE:
+        "1|PortChannel1": {if_type: PortChannel}
+        "1|PortChannel2": {if_type: PortChannel}
+        "1|PortChannel3": {if_type: PortChannel}
+        "1|PortChannel4": {if_type: PortChannel}
+        "1|PortChannel5": {if_type: PortChannel}
+        "1|PortChannel6": {if_type: PortChannel}
+      VLAN:
+        Vlan100: {vlanid: "100"}
+        Vlan200: {vlanid: "200"}
+        Vlan300: {vlanid: "300"}
+        Vlan900: {vlanid: "900"}
+      VLAN_MEMBER:
+        "Vlan100|PortChannel1": {tagging_mode: untagged}
+        "Vlan100|PortChannel2": {tagging_mode: untagged}
+        "Vlan100|PortChannel3": {tagging_mode: untagged}
+        "Vlan200|PortChannel4": {tagging_mode: untagged}
+        "Vlan200|PortChannel5": {tagging_mode: untagged}
+        "Vlan200|PortChannel6": {tagging_mode: untagged}
+        "Vlan100|PortChannel99": {tagging_mode: tagged}
+        "Vlan200|PortChannel99": {tagging_mode: tagged}
+        "Vlan300|PortChannel99": {tagging_mode: tagged}
+        "Vlan900|PortChannel99": {tagging_mode: tagged}
+        "Vlan100|Ethernet120": {tagging_mode: tagged}    # fw1 trunk
+        "Vlan200|Ethernet120": {tagging_mode: tagged}
+        "Vlan300|Ethernet120": {tagging_mode: tagged}
+        "Vlan900|Ethernet120": {tagging_mode: tagged}
+
+  - name: sw2
+    type: sonic
+    port: 9002
+    ssh_port: 2202
+    gnmi_port: 50052
+    mgmt_ip: 192.168.0.12
+    role: LeafRouter
+    config_db:
+      PORTCHANNEL:
+        PortChannel99: {admin_status: up, min_links: "1", mtu: "9100"}   # peer-link
+        PortChannel1: {admin_status: up, min_links: "1", mtu: "9100"}
+        PortChannel2: {admin_status: up, min_links: "1", mtu: "9100"}
+        PortChannel3: {admin_status: up, min_links: "1", mtu: "9100"}
+        PortChannel4: {admin_status: up, min_links: "1", mtu: "9100"}
+        PortChannel5: {admin_status: up, min_links: "1", mtu: "9100"}
+        PortChannel6: {admin_status: up, min_links: "1", mtu: "9100"}
+      PORTCHANNEL_MEMBER:
+        "PortChannel99|Ethernet124": {}
+        "PortChannel99|Ethernet116": {}
+        "PortChannel1|Ethernet0": {}
+        "PortChannel2|Ethernet4": {}
+        "PortChannel3|Ethernet8": {}
+        "PortChannel4|Ethernet12": {}
+        "PortChannel5|Ethernet16": {}
+        "PortChannel6|Ethernet20": {}
+      MCLAG_DOMAIN:
+        "1": {source_ip: 10.254.0.2, peer_ip: 10.254.0.1, peer_link: PortChannel99}
+      MCLAG_INTERFACE:
+        "1|PortChannel1": {if_type: PortChannel}
+        "1|PortChannel2": {if_type: PortChannel}
+        "1|PortChannel3": {if_type: PortChannel}
+        "1|PortChannel4": {if_type: PortChannel}
+        "1|PortChannel5": {if_type: PortChannel}
+        "1|PortChannel6": {if_type: PortChannel}
+      VLAN:
+        Vlan100: {vlanid: "100"}
+        Vlan200: {vlanid: "200"}
+        Vlan300: {vlanid: "300"}
+        Vlan900: {vlanid: "900"}
+      VLAN_MEMBER:
+        "Vlan100|PortChannel1": {tagging_mode: untagged}
+        "Vlan100|PortChannel2": {tagging_mode: untagged}
+        "Vlan100|PortChannel3": {tagging_mode: untagged}
+        "Vlan200|PortChannel4": {tagging_mode: untagged}
+        "Vlan200|PortChannel5": {tagging_mode: untagged}
+        "Vlan200|PortChannel6": {tagging_mode: untagged}
+        "Vlan100|PortChannel99": {tagging_mode: tagged}
+        "Vlan200|PortChannel99": {tagging_mode: tagged}
+        "Vlan300|PortChannel99": {tagging_mode: tagged}
+        "Vlan900|PortChannel99": {tagging_mode: tagged}
+        "Vlan900|Ethernet120": {tagging_mode: untagged}  # fw2 inside
+        "Vlan300|Ethernet112": {tagging_mode: untagged}  # storage1
+
+
+  - name: fw1
+    type: srx
+    model: SRX4600
+    port: 9100
+    netconf_port: 8300
+    ssh_port: 2210
+    mgmt_ip: 192.168.0.21
+    initial_config: |
+      set interfaces xe-0/0/0 vlan-tagging
+      set interfaces xe-0/0/0 unit 100 vlan-id 100
+      set interfaces xe-0/0/0 unit 100 family inet address 10.100.0.1/24
+      set interfaces xe-0/0/0 unit 200 vlan-id 200
+      set interfaces xe-0/0/0 unit 200 family inet address 10.200.0.1/24
+      set interfaces xe-0/0/0 unit 300 vlan-id 300
+      set interfaces xe-0/0/0 unit 300 family inet address 10.30.0.1/24
+      set interfaces xe-0/0/0 unit 900 vlan-id 900
+      set interfaces xe-0/0/0 unit 900 family inet address 10.255.0.1/29
+      set routing-options static route 0.0.0.0/0 next-hop 10.255.0.2
+      set security zones security-zone tenant-a interfaces xe-0/0/0.100 host-inbound-traffic system-services ping
+      set security zones security-zone tenant-b interfaces xe-0/0/0.200 host-inbound-traffic system-services ping
+      set security zones security-zone storage interfaces xe-0/0/0.300 host-inbound-traffic system-services ping
+      set security zones security-zone transit interfaces xe-0/0/0.900
+      set security policies from-zone tenant-a to-zone storage policy storage match source-address any
+      set security policies from-zone tenant-a to-zone storage policy storage match destination-address any
+      set security policies from-zone tenant-a to-zone storage policy storage match application junos-nfs
+      set security policies from-zone tenant-a to-zone storage policy storage match application junos-icmp-all
+      set security policies from-zone tenant-a to-zone storage policy storage then permit
+      set security policies from-zone tenant-b to-zone storage policy storage match source-address any
+      set security policies from-zone tenant-b to-zone storage policy storage match destination-address any
+      set security policies from-zone tenant-b to-zone storage policy storage match application junos-nfs
+      set security policies from-zone tenant-b to-zone storage policy storage match application junos-icmp-all
+      set security policies from-zone tenant-b to-zone storage policy storage then permit
+      set security policies from-zone tenant-a to-zone transit policy internet match source-address any
+      set security policies from-zone tenant-a to-zone transit policy internet match destination-address any
+      set security policies from-zone tenant-a to-zone transit policy internet match application any
+      set security policies from-zone tenant-a to-zone transit policy internet then permit
+      set security policies from-zone tenant-b to-zone transit policy internet match source-address any
+      set security policies from-zone tenant-b to-zone transit policy internet match destination-address any
+      set security policies from-zone tenant-b to-zone transit policy internet match application any
+      set security policies from-zone tenant-b to-zone transit policy internet then permit
+
+  - name: fw2
+    type: srx
+    model: SRX4600
+    port: 9101
+    netconf_port: 8301
+    ssh_port: 2211
+    mgmt_ip: 192.168.0.22
+    initial_config: |
+      set interfaces xe-0/0/0 unit 0 family inet address 10.255.0.2/29
+      set interfaces xe-0/0/1 unit 0 family inet address 203.0.113.1/24
+      set routing-options static route 10.0.0.0/8 next-hop 10.255.0.1
+      set security zones security-zone trust interfaces xe-0/0/0.0 host-inbound-traffic system-services ping
+      set security zones security-zone untrust interfaces xe-0/0/1.0
+      set security policies from-zone trust to-zone untrust policy internet match source-address any
+      set security policies from-zone trust to-zone untrust policy internet match destination-address any
+      set security policies from-zone trust to-zone untrust policy internet match application any
+      set security policies from-zone trust to-zone untrust policy internet then permit
+      set security nat source rule-set outbound from zone trust
+      set security nat source rule-set outbound to zone untrust
+      set security nat source rule-set outbound rule snat match source-address 10.0.0.0/8
+      set security nat source rule-set outbound rule snat then source-nat interface
+
+  - name: gpu01
+    type: gpu_node
+    port: 9201
+    ssh_port: 2221
+    mgmt_ip: 192.168.1.1
+    gpus: 8
+    gpu_model: B200
+    nics: [eth0, eth1]
+    bonds: [{name: bond0, mode: 802.3ad, members: [eth0, eth1], address: 10.100.0.11/24, gateway: 10.100.0.1}]
+  - name: gpu02
+    type: gpu_node
+    port: 9202
+    ssh_port: 2222
+    mgmt_ip: 192.168.1.2
+    gpus: 8
+    gpu_model: B200
+    nics: [eth0, eth1]
+    bonds: [{name: bond0, mode: 802.3ad, members: [eth0, eth1], address: 10.100.0.12/24, gateway: 10.100.0.1}]
+  - name: gpu03
+    type: gpu_node
+    port: 9203
+    ssh_port: 2223
+    mgmt_ip: 192.168.1.3
+    gpus: 8
+    gpu_model: B200
+    nics: [eth0, eth1]
+    bonds: [{name: bond0, mode: 802.3ad, members: [eth0, eth1], address: 10.100.0.13/24, gateway: 10.100.0.1}]
+  - name: gpu04
+    type: gpu_node
+    port: 9204
+    ssh_port: 2224
+    mgmt_ip: 192.168.1.4
+    gpus: 8
+    gpu_model: B200
+    nics: [eth0, eth1]
+    bonds: [{name: bond0, mode: 802.3ad, members: [eth0, eth1], address: 10.200.0.14/24, gateway: 10.200.0.1}]
+  - name: gpu05
+    type: gpu_node
+    port: 9205
+    ssh_port: 2225
+    mgmt_ip: 192.168.1.5
+    gpus: 8
+    gpu_model: B200
+    nics: [eth0, eth1]
+    bonds: [{name: bond0, mode: 802.3ad, members: [eth0, eth1], address: 10.200.0.15/24, gateway: 10.200.0.1}]
+  - name: gpu06
+    type: gpu_node
+    port: 9206
+    ssh_port: 2226
+    mgmt_ip: 192.168.1.6
+    gpus: 8
+    gpu_model: B200
+    nics: [eth0, eth1]
+    bonds: [{name: bond0, mode: 802.3ad, members: [eth0, eth1], address: 10.200.0.16/24, gateway: 10.200.0.1}]
+
+  - name: storage1
+    type: host
+    ssh_port: 2231
+    nics: [{name: eth0, address: 10.30.0.10/24, gateway: 10.30.0.1}]
+
+  - name: internet
+    type: host
+    ssh_port: 2230
+    nics: [{name: eth0, address: 203.0.113.10/24, gateway: 203.0.113.1}]
+
+links:
+  - [sw1:Ethernet124, sw2:Ethernet124]   # peer-link member 1
+  - [sw1:Ethernet116, sw2:Ethernet116]   # peer-link member 2
+  - [sw1:Ethernet120, fw1:xe-0/0/0]
+  - [sw2:Ethernet120, fw2:xe-0/0/0]
+  - [fw2:xe-0/0/1, internet:eth0]
+  - [sw2:Ethernet112, storage1:eth0]
+  - [gpu01:eth0, sw1:Ethernet0]
+  - [gpu01:eth1, sw2:Ethernet0]
+  - [gpu02:eth0, sw1:Ethernet4]
+  - [gpu02:eth1, sw2:Ethernet4]
+  - [gpu03:eth0, sw1:Ethernet8]
+  - [gpu03:eth1, sw2:Ethernet8]
+  - [gpu04:eth0, sw1:Ethernet12]
+  - [gpu04:eth1, sw2:Ethernet12]
+  - [gpu05:eth0, sw1:Ethernet16]
+  - [gpu05:eth1, sw2:Ethernet16]
+  - [gpu06:eth0, sw1:Ethernet20]
+  - [gpu06:eth1, sw2:Ethernet20]

@@ -13,7 +13,7 @@ FROM ${PYTHON_IMAGE}
 LABEL org.opencontainers.image.title="fabric-sim" \
       org.opencontainers.image.description="Simulated SONiC switches, SRX firewalls and GPU nodes with web UI" \
       org.opencontainers.image.source="https://github.com/ams0/fabric-sim"
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 FABRIC_SIM_TOPOLOGIES=/app/topologies
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY fabricsim ./fabricsim

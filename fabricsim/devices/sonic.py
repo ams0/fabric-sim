@@ -206,6 +206,15 @@ class SonicSwitch(Device):
             }
         if self.spec.get("loopback"):
             db["LOOPBACK_INTERFACE"] = {"Loopback0": {}, f"Loopback0|{self.spec['loopback']}": {}}
+        # roce_qos: [ports] | "all" - day-0 lossless RoCE template (PFC 3, ECN) on those ports
+        roce = self.spec.get("roce_qos")
+        if roce:
+            from ..qos import roce_qos_template
+            ports = list(self.port_names) if roce in (True, "all") else [str(p) for p in roce]
+            if unknown := [p for p in ports if p not in db["PORT"]]:
+                raise ValueError(f"{self.name}: roce_qos lists unknown ports {unknown}")
+            for table, entries in roce_qos_template(ports, int(speed)).items():
+                db.setdefault(table, {}).update(entries)
         # Optional initial config overlay from topology
         for table, entries in (self.spec.get("config_db") or {}).items():
             db.setdefault(table, {}).update(copy.deepcopy(entries))

@@ -1,6 +1,7 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { X } from 'lucide-react'
-import type { Catalog } from '../types'
+import { api } from '../api'
+import type { Catalog, ExampleSummary } from '../types'
 
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   return (
@@ -133,4 +134,67 @@ export function GeneratorDialog({ catalog, onClose, onGenerate }: {
       </div>
     </Modal>
   )
+}
+
+export function ExamplesDialog({ onClose, onLoad }: { onClose: () => void; onLoad: (id: string) => Promise<void> }) {
+  const [list, setList] = useState<ExampleSummary[] | null>(null)
+  const [sel, setSel] = useState<string | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    api.examples().then((l) => { setList(l); setSel(l[0]?.id ?? null) }).catch((e) => setErr((e as Error).message))
+  }, [])
+  const cur = list?.find((e) => e.id === sel)
+  const load = async () => {
+    if (!cur) return
+    setBusy(true)
+    setErr(null)
+    try {
+      await onLoad(cur.id)
+    } catch (e) {
+      setErr((e as Error).message)
+      setBusy(false)
+    }
+  }
+  return (
+    <Modal title="Example topologies" onClose={onClose} wide>
+      <p className="muted">Ready-made designs with their day-0 configuration. Loading one replaces the current draft; click Apply to run it.</p>
+      {err && <div className="banner error">{err}</div>}
+      {!list && !err && <div className="muted">Loading…</div>}
+      {list && list.length === 0 && <div className="empty">No example topologies found on the server.</div>}
+      {list && list.length > 0 && (
+        <div className="examples">
+          <ul className="example-list" role="listbox" aria-label="Examples">
+            {list.map((e) => (
+              <li key={e.id}>
+                <button className={`example-item ${e.id === sel ? 'sel' : ''}`} role="option" aria-selected={e.id === sel}
+                        onClick={() => setSel(e.id)} onDoubleClick={() => { setSel(e.id); void onLoad(e.id) }}>
+                  <span className="example-id">{e.id}</span>
+                  <span className="example-title">{e.title}</span>
+                  <span className="example-counts">
+                    <span>{plural(e.counts.sonic, 'switch', 'switches')}</span><span>{plural(e.counts.srx, 'firewall')}</span><span>{plural(e.counts.gpu_node, 'GPU node')}</span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          {cur && (
+            <div className="example-preview">
+              <h3>{cur.title}</h3>
+              <pre className="config example-desc">{cur.description}</pre>
+              <div className="btn-row end">
+                <span className="muted small">{cur.file} · {cur.devices} devices · {cur.links} cables</span>
+                <button className="btn" onClick={onClose}>Cancel</button>
+                <button className="btn primary" disabled={busy} onClick={load}>Load into draft</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </Modal>
+  )
+}
+
+function plural(n: number, one: string, many = `${one}s`) {
+  return `${n} ${n === 1 ? one : many}`
 }
