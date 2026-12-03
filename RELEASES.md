@@ -5,6 +5,14 @@ release automatically (`.github/workflows/release.yml`): CI runs, the container 
 as `ghcr.io/ams0/fabric-sim:X.Y.Z` and `:X.Y`, and the tag and GitHub Release are created with
 the entry below as the notes. Bump `version` in `pyproject.toml` to match first.
 
+## v0.7.1 - 2026-12-03
+
+- **New look**: the UI is restyled with white surfaces and a blue accent (slate and blue in the
+  dark theme), a light sidebar, and the system UI font (Inter where installed) for headings and
+  text. The terminal, canvas minimap and docs follow the new palette.
+- The UI no longer loads web fonts, so it renders the same with no internet access (for example
+  in an air-gapped container).
+
 ## v0.7.0 - 2026-12-03
 
 - **Documentation**: full docs under `docs/` (21 pages): getting started, Docker, the UI,

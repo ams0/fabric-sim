@@ -144,7 +144,8 @@ pod, and *Examples* loads one of the [example topologies](#example-topologies).
 
 The UI has **light and dark themes**, switched from the sidebar (Light / Dark / Auto). Auto
 follows the OS setting. The choice is remembered per browser and applied before first paint.
-Both themes use the same dark-green palette.
+The light theme uses white surfaces with a blue accent, the dark theme slate with blue; both use the
+system UI font (Inter where installed), so the UI needs no web fonts and works offline.
 
 * **Topology designer:**
   * Add SONiC switches, SRX firewalls, GPU nodes and hosts, and set each one's hardware SKU or

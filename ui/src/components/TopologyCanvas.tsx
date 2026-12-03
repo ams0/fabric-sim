@@ -202,8 +202,8 @@ export function TopologyCanvas(p: Props) {
       colorMode={p.dark ? 'dark' : 'light'}
     >
       <MiniMap pannable zoomable
-               nodeColor={() => (p.dark ? '#4A824A' : '#2B4E2B')}
-               maskColor={p.dark ? 'rgba(0, 0, 0, 0.5)' : 'rgba(243, 243, 243, 0.65)'} />
+               nodeColor={() => (p.dark ? '#3B82F6' : '#2563EB')}
+               maskColor={p.dark ? 'rgba(0, 0, 0, 0.5)' : 'rgba(248, 250, 252, 0.7)'} />
       <Controls showInteractive={false} />
     </ReactFlow>
   )

@@ -15,15 +15,15 @@ export interface TermSession {
 type ConnState = 'connecting' | 'open' | 'closed'
 
 const THEME = {
-  background: '#162016',
-  foreground: '#E4EFE4',
-  cursor: '#C9E3C9',
-  cursorAccent: '#162016',
-  selectionBackground: 'rgba(228, 239, 228, 0.25)',
-  black: '#1e2a1e', red: '#e08a80', green: '#8fd18f', yellow: '#e2c27a',
-  blue: '#8fb4d1', magenta: '#c9a3d1', cyan: '#8fd1c8', white: '#E4EFE4',
-  brightBlack: '#7F7F7F', brightRed: '#f0a59b', brightGreen: '#b3e6b3', brightYellow: '#f0d79b',
-  brightBlue: '#b3cfe6', brightMagenta: '#dcc0e3', brightCyan: '#b3e6df', brightWhite: '#FFFFFF',
+  background: '#0F172A',
+  foreground: '#E2E8F0',
+  cursor: '#93C5FD',
+  cursorAccent: '#0F172A',
+  selectionBackground: 'rgba(147, 197, 253, 0.28)',
+  black: '#1E293B', red: '#F87171', green: '#4ADE80', yellow: '#FACC15',
+  blue: '#60A5FA', magenta: '#C084FC', cyan: '#22D3EE', white: '#E2E8F0',
+  brightBlack: '#64748B', brightRed: '#FCA5A5', brightGreen: '#86EFAC', brightYellow: '#FDE047',
+  brightBlue: '#93C5FD', brightMagenta: '#D8B4FE', brightCyan: '#67E8F9', brightWhite: '#FFFFFF',
 }
 
 function TerminalPane({ session, active, onState }: {
