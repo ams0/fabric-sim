@@ -107,7 +107,7 @@ double-clicking a device, or from the Devices page.
   running while you move between pages.
 - **Dock controls:** maximize, minimize, reconnect and close; *+* opens a device picker.
 - **Under the hood:** each session is a real SSH session to the device's `ssh_port` (with a pty
-  and window resizing), bridged to the browser over a WebSocket on port 8080. The terminal
+  and window resizing), relayed to the browser over a WebSocket on port 8080. The terminal
   therefore works even when only port 8080 is published. Devices without an SSH listener fall
   back to the same CLI running inside the simulator.
 

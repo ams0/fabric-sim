@@ -10,7 +10,7 @@
 #          gpu01  gpu02  gpu03                 gpu04  gpu05  gpu06
 #            A      A      B                     A      B      B
 #
-# * Tenant VLANs 100 (A) and 200 (B) are bridged between the switches; both switches carry
+# * Tenant VLANs 100 (A) and 200 (B) are carried at layer 2 between the switches; both switches carry
 #   the same gateway addresses (anycast gateway), so east-west traffic is routed on the
 #   first switch, never hair-pinned through a firewall.
 # * Isolation is done in the switch: ingress ACL TENANT_A on tenant A's server ports drops
@@ -19,7 +19,7 @@
 # * North-south: the switches' default route has two next hops on transit VLAN 900, fw1 and
 #   fw2 (ECMP); both firewalls source-NAT to the internet.
 #
-# Expected reachability (ICMP): A <-> A and B <-> B yes, routed or bridged across switches;
+# Expected reachability (ICMP): A <-> A and B <-> B yes, routed or switched across switches;
 # A <-> B no ("ACL TENANT_A|DENY_B DROP" in the trace); GPU nodes -> internet yes, spread over
 # fw1/fw2; internet -> GPU nodes no. Try: delete ACL rule TENANT_A|DENY_B on sw1 (RESTCONF or
 # the CLI): gpu01 -> gpu05 still fails, now on the reply (TENANT_B|DENY_A on sw2), because

@@ -1,4 +1,4 @@
-"""Browser terminal: a WebSocket bridged to a device CLI.
+"""Browser terminal: a WebSocket connected to a device CLI.
 
 ``/sim/devices/{name}/terminal`` (WebSocket, used by the UI's xterm.js dock):
 
@@ -64,7 +64,7 @@ async def serve_terminal(ws: WebSocket, rt: "Runtime", name: str, cols: int, row
     port = rt.listening_all().get(name, {}).get("ssh")
     try:
         if port:
-            await _ssh_bridge(ws, rt, dev, port, cols, rows)
+            await _ssh_relay(ws, rt, dev, port, cols, rows)
         else:
             await _local_shell(ws, rt, dev)
     except WebSocketDisconnect:
@@ -77,7 +77,7 @@ async def serve_terminal(ws: WebSocket, rt: "Runtime", name: str, cols: int, row
         await ws.close()
 
 
-async def _ssh_bridge(ws: WebSocket, rt: "Runtime", dev: Any, port: int, cols: int, rows: int) -> None:
+async def _ssh_relay(ws: WebSocket, rt: "Runtime", dev: Any, port: int, cols: int, rows: int) -> None:
     host = "127.0.0.1" if rt.host in ("0.0.0.0", "", "::") else rt.host
     await ws.send_text(f"{DIM}Connecting to {dev.name} (ssh -p {port} {dev.ssh_username}@{host})...{RESET}\r\n")
     try:

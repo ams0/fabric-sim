@@ -5,6 +5,25 @@ release automatically (`.github/workflows/release.yml`): CI runs, the container 
 as `ghcr.io/ams0/fabric-sim:X.Y.Z` and `:X.Y`, and the tag and GitHub Release are created with
 the entry below as the notes. Bump `version` in `pyproject.toml` to match first.
 
+## v0.7.0 - 2026-12-03
+
+- **Documentation**: full docs under `docs/` (21 pages): getting started, Docker, the UI,
+  writing topologies, the examples, the generator, every device API (SONiC, SRX, GPU nodes, CLIs),
+  how the fabric engine decides, BGP/EVPN/ECMP, NAT, LAG/MCLAG, RoCE, the control API, a guide to
+  building and testing a GPUaaS control plane, troubleshooting and limitations.
+  - Served by the simulator (`GET /sim/docs`, `/sim/docs/{page}`) and shipped in the image.
+  - A new **Docs** page in the UI with a filterable table of contents, "on this page" links,
+    previous/next and in-app links between pages. Pages are bookmarkable
+    (`/ui/#/docs/routing/ecmp`); the other UI pages now have addresses too, so the browser's
+    back button works.
+  - A test checks that every page is listed and every link and anchor resolves.
+- **CLI and container**: `fabric-sim serve` defaults to the default topology; arguments that
+  start with an option imply `serve` (so `docker run IMAGE --log-level info` works); `--host`
+  defaults to `$FABRIC_SIM_HOST`, which the image sets to `0.0.0.0`, so
+  `docker run IMAGE serve evpn-vxlan` needs no `--host`.
+- **UI**: the sidebar link to the interactive API docs is now labelled "OpenAPI".
+- New UI dependencies: `marked` and `DOMPurify` (loaded only on the Docs page).
+
 ## v0.6.0 - 2026-12-02
 
 - **Example topologies**: seven ready-made designs with 2 frontend switches, 2 SRX firewalls and
@@ -67,7 +86,7 @@ the entry below as the notes. Bump `version` in `pyproject.toml` to match first.
   inspector's *Terminal* button, by double-clicking a node, or from the Devices page.
   - Sessions open in a dock at the bottom with tabs, connection status, reconnect,
     maximize/minimize and a device picker, and keep running while you switch pages.
-  - Each session is a real SSH session to the device (pty, resize) bridged over a WebSocket
+  - Each session is a real SSH session to the device (pty, resize) relayed over a WebSocket
     (`/sim/devices/{name}/terminal`) and rendered with xterm.js. Devices without an SSH port
     fall back to the built-in CLI.
   - The terminal code loads only when first used.

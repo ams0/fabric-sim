@@ -63,7 +63,7 @@ the target of your own control plane.
   (VLAN 100)  gpu01 gpu02  trunk gpu03 gpu04     (VLAN 200)
 ```
 
-- **Switches:** they only bridge. Tenant VLANs 100 (A) and 200 (B) and the outside VLAN 999
+- **Switches:** they only switch at layer 2. Tenant VLANs 100 (A) and 200 (B) and the outside VLAN 999
   are carried between them on an 802.1Q trunk.
 - **Firewalls:** fw1 is tenant A's gateway and fw2 tenant B's, each on a single trunk
   ("firewall on a stick"). Both source-NAT to the internet.
@@ -180,7 +180,7 @@ they use, then unplug sw1's link to fw1: every flow moves to fw2.
            A      A      B                     A      B      B
 ```
 
-- **Routing on the switches:** tenant VLANs are bridged between the switches, and both carry
+- **Routing on the switches:** tenant VLANs are carried at layer 2 between the switches, and both carry
   the same gateway addresses, so east-west traffic is routed on the first switch.
 - **Isolation without a firewall:** ingress ACL `TENANT_A` on tenant A's ports drops traffic to
   tenant B's subnet, and `TENANT_B` does the reverse.

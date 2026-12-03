@@ -23,7 +23,7 @@
 #   replies come back through the firewall that holds the session (with independent stateful
 #   firewalls, ECMP without SNAT would break return traffic).
 # * The firewalls' outside interfaces and the internet host share VLAN 999, which is
-#   bridged between the switches on its own link (pure L2, no SVI).
+#   carried between the switches on its own link (pure L2, no SVI).
 #
 # Expected: 4 BGP sessions Established. Reachability (ICMP): all GPU nodes reach each other
 # and the internet; internet -> GPU nodes no. Try: trace gpu01 -> 203.0.113.10 and other

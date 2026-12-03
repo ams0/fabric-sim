@@ -144,7 +144,7 @@ pod, and *Examples* loads one of the [example topologies](#example-topologies).
 
 The UI has **light and dark themes**, switched from the sidebar (Light / Dark / Auto). Auto
 follows the OS setting. The choice is remembered per browser and applied before first paint.
-Both themes use the VOLT palette.
+Both themes use the same dark-green palette.
 
 * **Topology designer:**
   * Add SONiC switches, SRX firewalls, GPU nodes and hosts, and set each one's hardware SKU or
@@ -177,7 +177,7 @@ Both themes use the VOLT palette.
     and they keep running while you switch pages.
   * The dock can be maximized, minimized or reconnected.
   * Each session is a real SSH session to the device's `ssh_port` (with a pty and resize),
-    bridged over a WebSocket and rendered with xterm.js. Devices without an SSH listener fall
+    relayed over a WebSocket and rendered with xterm.js. Devices without an SSH listener fall
     back to the same CLI running in-process.
 * **Routing:** BGP sessions across the fabric with their state and failure reason, plus each
   switch's routing table per VRF with ECMP next hops, AS paths and EVPN remote VTEPs.

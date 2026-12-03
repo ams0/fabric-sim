@@ -7,7 +7,7 @@
 #   (VLAN 100)  gpu01 gpu02  trunk gpu03 gpu04     (VLAN 200)
 #                 A     B           A     B
 #
-# * The switches only bridge: tenant VLANs 100 (A) and 200 (B) and the outside VLAN 999 are
+# * The switches only switch at layer 2: tenant VLANs 100 (A) and 200 (B) and the outside VLAN 999 are
 #   carried between them on an 802.1Q trunk (no SVIs, no routing on the switches).
 # * fw1 is tenant A's default gateway, fw2 tenant B's. Each firewall has one trunk to its
 #   switch carrying its tenant VLAN and the outside VLAN, and source-NATs to the internet.

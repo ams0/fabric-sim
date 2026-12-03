@@ -120,7 +120,7 @@ Every device's own API is also mounted under `/devices/<name>/...`, for example
 
 ## Terminal WebSocket
 
-`WS /sim/devices/{name}/terminal?cols=&rows=` bridges a browser to the device's CLI.
+`WS /sim/devices/{name}/terminal?cols=&rows=` connects a browser to the device's CLI.
 - **Client to server:** JSON text frames, `{"type": "input", "data": "..."}` and
   `{"type": "resize", "cols": 120, "rows": 40}`.
 - **Server to client:** raw terminal output.

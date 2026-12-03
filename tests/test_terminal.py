@@ -1,4 +1,4 @@
-"""Browser terminal WebSocket: built-in console fallback and the SSH bridge."""
+"""Browser terminal WebSocket: built-in console fallback and the SSH relay."""
 
 import asyncio
 import json
@@ -92,7 +92,7 @@ def live():
     loop.call_soon_threadsafe(loop.stop)
 
 
-def test_ssh_bridge(live):
+def test_ssh_relay(live):
     ctl = TestClient(build_control_app(live))
     with ctl.websocket_connect("/sim/devices/fw1/terminal?cols=100&rows=30") as ws:
         out = read_until(ws, "root@fw1> ")
