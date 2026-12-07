@@ -1,0 +1,104 @@
+name: Container image
+
+# Forgejo Actions: builds the all-in-one image and pushes it to this Forgejo instance's container
+# registry as <forgejo-host>/<owner>/<repo>. The registry host comes from the instance itself
+# (github.server_url), so nothing here is tied to a particular server.
+#
+# (Forgejo runs .forgejo/workflows and ignores .github/workflows when this folder exists; GitHub
+# ignores this folder. The GitHub workflows push to ghcr.io instead.)
+#
+# Requirements on the Forgejo side:
+#   * a runner with the label below and access to a Docker daemon (host runner, or docker:dind /
+#     the Docker socket made available to job containers), with git in the job image;
+#   * optional repository secrets REGISTRY_USERNAME / REGISTRY_TOKEN (a token with package write
+#     permission) when the automatic job token may not push packages on your instance;
+#   * optional repository variables IMAGE_PLATFORMS (default linux/amd64; e.g.
+#     "linux/amd64,linux/arm64" needs buildx with QEMU on the runner) and RUNNER_LABEL.
+#
+# Tags: main -> latest + sha-<short>; vX.Y.Z tags -> X.Y.Z + X.Y; other branches build and test only.
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  image:
+    runs-on: ${{ vars.RUNNER_LABEL || 'docker' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out image name and tags
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          registry="${GITHUB_SERVER_URL#*://}"; registry="${registry%/}"
+          image="${registry}/${GITHUB_REPOSITORY,,}"
+          tags=""
+          case "${GITHUB_REF}" in
+            refs/tags/v*)
+              v="${GITHUB_REF#refs/tags/v}"
+              tags="${image}:${v}"
+              if [[ "$v" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+$ ]]; then tags="${tags} ${image}:${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"; fi
+              ;;
+            refs/heads/main)
+              tags="${image}:latest ${image}:sha-${GITHUB_SHA::7}"
+              ;;
+          esac
+          echo "registry=${registry}" >> "$GITHUB_OUTPUT"
+          echo "image=${image}" >> "$GITHUB_OUTPUT"
+          echo "tags=${tags}" >> "$GITHUB_OUTPUT"
+          echo "Image: ${image}  tags to push: ${tags:-none (build and test only)}"
+
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker version
+          DOCKER_BUILDKIT=1 docker build --pull -t fabric-sim:ci .   # the Dockerfile uses BuildKit's BUILDPLATFORM
+
+      - name: Smoke test (inside the container)
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker rm -f fabric-sim-ci >/dev/null 2>&1 || true
+          docker run -d --name fabric-sim-ci fabric-sim:ci
+          trap 'docker logs fabric-sim-ci | tail -50; docker rm -f fabric-sim-ci >/dev/null' EXIT
+          for i in $(seq 1 60); do
+            state="$(docker inspect --format '{{.State.Health.Status}}' fabric-sim-ci)"
+            [ "$state" = healthy ] && break
+            [ "$state" = unhealthy ] && { echo "container unhealthy"; exit 1; }
+            sleep 2
+          done
+          [ "$(docker inspect --format '{{.State.Health.Status}}' fabric-sim-ci)" = healthy ]
+          docker exec fabric-sim-ci python - <<'EOF'
+          import json, urllib.request
+          get = lambda p: urllib.request.urlopen("http://127.0.0.1:8080" + p, timeout=5).read().decode()
+          assert "Fabric Sim Console" in get("/ui/")
+          assert any(e["id"] == "evpn-vxlan" for e in json.loads(get("/sim/examples")))
+          assert "Getting started" in get("/sim/docs/getting-started")
+          print("UI, examples and docs OK")
+          EOF
+          docker exec fabric-sim-ci python examples/tenant_isolation.py
+
+      - name: Push to the Forgejo container registry
+        if: steps.meta.outputs.tags != ''
+        shell: bash
+        env:
+          REGISTRY: ${{ steps.meta.outputs.registry }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          PLATFORMS: ${{ vars.IMAGE_PLATFORMS || 'linux/amd64' }}
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME || github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$REGISTRY_TOKEN" | docker login "$REGISTRY" -u "$REGISTRY_USERNAME" --password-stdin
+          if [ "$PLATFORMS" = "linux/amd64" ]; then
+            for t in $TAGS; do docker tag fabric-sim:ci "$t"; docker push "$t"; done
+          else
+            args=(); for t in $TAGS; do args+=(-t "$t"); done
+            docker buildx build --platform "$PLATFORMS" "${args[@]}" --push .
+          fi
+          docker logout "$REGISTRY"

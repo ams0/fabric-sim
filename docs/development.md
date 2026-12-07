@@ -71,6 +71,19 @@ Releases are driven by `RELEASES.md`:
 Pre-release versions (`v1.0.0-rc.1`) are published as pre-releases. The workflow can also be
 started by hand from Actions → Release → Run workflow.
 
+## Forgejo
+
+`.forgejo/workflows/docker.yml` builds the image on a Forgejo instance and pushes it to that
+instance's container registry as `<forgejo-host>/<owner>/<repo>`: `latest` and `sha-<short>`
+from `main`, `X.Y.Z` and `X.Y` from `vX.Y.Z` tags. Other branches build and smoke-test only.
+Forgejo uses this folder and ignores `.github/workflows`; GitHub does the opposite.
+
+It needs a runner labelled `docker` (or the label in the `RUNNER_LABEL` repository variable)
+with access to a Docker daemon. If the automatic job token may not push packages on your
+instance, add the repository secrets `REGISTRY_USERNAME` and `REGISTRY_TOKEN` (a token with
+package write permission). Set the `IMAGE_PLATFORMS` variable, for example
+`linux/amd64,linux/arm64`, for a multi-arch build; that needs buildx with QEMU on the runner.
+
 ## Dependencies
 
 Dependabot proposes updates. New dependency versions are only taken once they have been
