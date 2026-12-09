@@ -9,7 +9,8 @@ name: Container image
 #
 # Requirements on the Forgejo side:
 #   * a runner with the label below and access to a Docker daemon (host runner, or docker:dind /
-#     the Docker socket made available to job containers), with git in the job image;
+#     the Docker socket made available to job containers), with git in the job image. A Debian
+#     based job image without a docker client (node:22-bookworm, for example) gets one from apt;
 #   * optional repository secrets REGISTRY_USERNAME / REGISTRY_TOKEN (a token with package write
 #     permission) when the automatic job token may not push packages on your instance;
 #   * optional repository variables IMAGE_PLATFORMS (default linux/amd64; e.g.
@@ -52,11 +53,25 @@ jobs:
           echo "tags=${tags}" >> "$GITHUB_OUTPUT"
           echo "Image: ${image}  tags to push: ${tags:-none (build and test only)}"
 
+      - name: Docker client
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The daemon comes from the runner; the job image may still lack the client.
+          if ! command -v docker >/dev/null; then
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends docker.io >/dev/null
+          fi
+          if ! docker version; then
+            echo "::error::No Docker daemon reachable (DOCKER_HOST=${DOCKER_HOST:-unset}). The runner must give job containers its Docker socket."
+            ls -l /var/run/docker.sock || true
+            exit 1
+          fi
+
       - name: Build
         shell: bash
         run: |
           set -euo pipefail
-          docker version
           DOCKER_BUILDKIT=1 docker build --pull -t fabric-sim:ci .   # the Dockerfile uses BuildKit's BUILDPLATFORM
 
       - name: Smoke test (inside the container)
