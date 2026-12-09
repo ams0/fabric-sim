@@ -72,7 +72,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          DOCKER_BUILDKIT=1 docker build --pull -t fabric-sim:ci .   # the Dockerfile uses BuildKit's BUILDPLATFORM
+          # The Dockerfile uses BuildKit's BUILDPLATFORM. Host networking for RUN steps: BuildKit copies the
+          # host's IPv6 nameservers into a sandbox without IPv6, so DNS fails there (npm: EAI_AGAIN).
+          DOCKER_BUILDKIT=1 docker build --pull --network host -t fabric-sim:ci .
 
       - name: Smoke test (inside the container)
         shell: bash
