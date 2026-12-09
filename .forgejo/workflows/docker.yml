@@ -90,7 +90,7 @@ jobs:
             sleep 2
           done
           [ "$(docker inspect --format '{{.State.Health.Status}}' fabric-sim-ci)" = healthy ]
-          docker exec fabric-sim-ci python - <<'EOF'
+          docker exec -i fabric-sim-ci python - <<'EOF'
           import json, urllib.request
           get = lambda p: urllib.request.urlopen("http://127.0.0.1:8080" + p, timeout=5).read().decode()
           assert "Fabric Sim Console" in get("/ui/")
