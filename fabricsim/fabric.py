@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any
 
 from .devices.gpu import EndpointDevice
 from .devices.sonic import SonicSwitch, VLAN_RE
-from .devices.srx import SrxFirewall
+from .devices.srx import LT_IFNAME, ROOT, SrxFirewall
 from .qos import ROCE_DSCP, ROCE_UDP_PORT, Checks, check_host_nic, check_switch_hop
 from .routing import compute as routing_compute, unnumbered_ip
 
@@ -206,18 +206,25 @@ class FabricModel:
                     meta={"vrf_name": entries[port].get("vrf_name") or "default", "node": node, "unnumbered": True},
                 ))
 
-        # SRX units
+        # SRX units (root, logical systems and tenant systems; lt-0/0/0 peer units share a segment)
         for fw in (d for d in sim.devices.values() if isinstance(d, SrxFirewall)):
             for u in fw.units():
-                if u["tagged"] and u["vlan"] is None:
-                    continue
-                tag = u["vlan"] if u["tagged"] else None
-                node, entry = self._attach(fw.name, u["phys"], tag)
+                if u["phys"] == LT_IFNAME:
+                    node: Any = ("lt", fw.name, *sorted([u["name"], u["peer"]])) if u["peer"] else \
+                        ("isolated", fw.name, u["name"], None)
+                    entry = None
+                else:
+                    if u["tagged"] and u["vlan"] is None:
+                        continue
+                    node, entry = self._attach(fw.name, u["phys"], u["vlan"] if u["tagged"] else None)
+                ri = fw.routing_instance_of(u["name"])
+                system = u["system"]
                 for a in u["addresses"]:
                     self.ifs.append(L3If(
                         id=f"{fw.name}:{u['name']}", device=fw.name, kind="srx", ip=a,
-                        domain=self.uf.find(node), vrf=fw.routing_instance_of(u["name"]), entry_port=entry,
-                        unit=u["name"], meta={"node": node},
+                        domain=self.uf.find(node), entry_port=entry, unit=u["name"],
+                        vrf=ri if system == ROOT else f"{fw.system_label(system)}/{ri}",
+                        meta={"node": node, "system": system, "ri": ri},
                     ))
 
         # host NICs
@@ -369,11 +376,12 @@ class FabricModel:
 
     def nat_hint(self, ip: Any) -> str:
         for fw in (d for d in self.sim.devices.values() if isinstance(d, SrxFirewall)):
-            for kind in ("destination", "static"):
-                for r in fw.nat_rules(kind):
+            for kind, system in ((k, s) for s in fw.systems() for k in ("destination", "static")):
+                for r in fw.nat_rules(kind, system=system):
                     if any(ip in ipaddress.ip_network(d, strict=False) for d in r["dst"]):
                         return (f" - {fw.name} NATs {ip} ({kind} rule {r['name']}) but has no proxy-arp entry for it"
-                                f" (set security nat proxy-arp interface <unit> address {ip}/32)")
+                                f" (set {fw.system_path(system)}security nat proxy-arp interface <unit>"
+                                f" address {ip}/32)")
         return ""
 
     def resolve(self, spec: str, want_endpoint: bool = True) -> L3If:
@@ -700,22 +708,26 @@ class Fabric:
     def _srx_route(self, m: FabricModel, rin: L3If, pkt: "Pkt", stateful_return: bool,
                    sessions: list[dict[str, Any]]):
         fw: SrxFirewall = self.sim.devices[rin.device]  # type: ignore[assignment]
+        system = rin.meta.get("system", ROOT)
+        label = fw.system_label(system)
+        name = f"{fw.name} {label}" if label else fw.name  # "fw1" or "fw1 logical-system A"
+        tag = f"[{label}] " if label else ""
         in_zone = fw.zone_of(rin.unit or "")
         if not in_zone:
-            return f"{fw.name}: {rin.unit} is not in a security zone (dropped)"
-        ri = rin.vrf
+            return f"{name}: {rin.unit} is not in a security zone (dropped)"
+        ri = rin.meta.get("ri", "default")
         notes: list[str] = []
-        connected = [i for i in m.ifs if i.device == fw.name and i.kind == "srx" and i.vrf == ri]
+        connected = [i for i in m.ifs if i.device == fw.name and i.kind == "srx" and i.vrf == rin.vrf]
         sess = None
         work = pkt
         if stateful_return:
-            sess = next((x for x in sessions if x["fw"] == fw.name and x["nat_src"] == pkt.dst
-                         and x["nat_dst"] == pkt.src), None)
+            sess = next((x for x in sessions if x["fw"] == fw.name and x.get("system", "") == label
+                         and x["nat_src"] == pkt.dst and x["nat_dst"] == pkt.src), None)
             if sess is not None:
                 work = Pkt(sess["orig_dst"], sess["orig_src"], pkt.proto, sess["orig_port"])
                 notes.append(f"reverse NAT {pkt.src}->{pkt.dst} becomes {work.src}->{work.dst}")
         else:
-            work, dnote = self._dnat(fw, in_zone, rin.unit, pkt)
+            work, dnote = self._dnat(fw, in_zone, rin.unit, pkt, system)
             if dnote:
                 notes.append(dnote)
         translated = work is not pkt
@@ -723,13 +735,13 @@ class Fabric:
             for i in connected:
                 if i.ip.ip == pkt.dst:
                     svc = "ping" if pkt.proto == "icmp" else PORT_SERVICE.get(pkt.port or 0, "any-service")
-                    if not fw.zone_allows_host_inbound(in_zone, svc, rin.unit):
-                        return f"{fw.name}: host-inbound {svc} not allowed in zone {in_zone}"
-                    return ({"device": fw.name, "action": f"local address {i.unit}"}, i, pkt.dst, i, pkt, None)
+                    if not fw.zone_allows_host_inbound(in_zone, svc, rin.unit, system):
+                        return f"{name}: host-inbound {svc} not allowed in zone {in_zone}"
+                    return ({"device": fw.name, "action": f"{tag}local address {i.unit}"}, i, pkt.dst, i, pkt, None)
         dst = work.dst
-        r = m.lpm(dst, connected, fw.static_routes(ri))
+        r = m.lpm(dst, connected, fw.static_routes(ri, system))
         if r is None:
-            return f"{fw.name}: no route to {dst} in routing-instance {ri}"
+            return f"{name}: no route to {dst} in routing-instance {ri}"
         ecmp_labels: list[str] = []
         if r[0] == "connected":
             out, next_ip = r[1], dst
@@ -746,39 +758,41 @@ class Fabric:
                     options.append((nh_raw, outs[0], ip, bool(m.in_domain(outs[0].domain, ip))))
             alive = [o for o in options if o[3]] or options
             if not alive:
-                return f"{fw.name}: next-hop {nhs[0]} unresolved in routing-instance {ri}"
+                return f"{name}: next-hop {nhs[0]} unresolved in routing-instance {ri}"
             label, out, next_ip, _ = alive[pick(alive, work)]
             ecmp_labels = [o[0] for o in alive] if len(alive) > 1 else []
         out_zone = fw.zone_of(out.unit or "")
         if not out_zone:
-            return f"{fw.name}: egress {out.unit} is not in a security zone (dropped)"
+            return f"{name}: egress {out.unit} is not in a security zone (dropped)"
         if stateful_return:
-            hop = {"device": fw.name, "action": f"{in_zone} -> {out_zone}: existing session (stateful return)"
+            hop = {"device": fw.name, "action": f"{tag}{in_zone} -> {out_zone}: existing session (stateful return)"
                    + (f"; {notes[0]}" if notes else "")}
             _ecmp(hop, ecmp_labels, None)
             return (hop, out, next_ip, None, work, None)
         verdict = None
-        for pol in fw.policies(in_zone, out_zone):
-            if not any(work.src in n for a in pol["source"] for n in fw.resolve_address(a, in_zone)):
+        for pol in fw.policies(in_zone, out_zone, system):
+            if not any(work.src in n for a in pol["source"] for n in fw.resolve_address(a, in_zone, system=system)):
                 continue
-            if not any(dst in n for a in pol["destination"] for n in fw.resolve_address(a, out_zone)):
+            if not any(dst in n for a in pol["destination"] for n in fw.resolve_address(a, out_zone, system=system)):
                 continue
-            if not any(fw.application_matches(a, work.proto, work.port) for a in pol["application"]):
+            if not any(fw.application_matches(a, work.proto, work.port, system) for a in pol["application"]):
                 continue
             verdict = pol
             break
         if verdict is None:
-            return f"{fw.name}: no policy matched {in_zone} -> {out_zone} (default deny)" + \
+            return f"{name}: no policy matched {in_zone} -> {out_zone} (default deny)" + \
                 (f" [after {notes[0]}]" if notes else "")
         if verdict["action"] != "permit":
-            return f"{fw.name}: policy {verdict['name']} ({in_zone} -> {out_zone}) {verdict['action']}"
-        final, snote = self._snat(fw, in_zone, out_zone, out, work)
+            return f"{name}: policy {verdict['name']} ({in_zone} -> {out_zone}) {verdict['action']}"
+        final, snote = self._snat(fw, in_zone, out_zone, out, work, system)
         if snote:
             notes.append(snote)
         if final.src != pkt.src or final.dst != pkt.dst or final.port != pkt.port:
             sessions.append({"fw": fw.name, "orig_src": pkt.src, "orig_dst": pkt.dst, "orig_port": pkt.port,
-                             "nat_src": final.src, "nat_dst": final.dst, "nat_port": final.port, "types": notes})
-        hop = {"device": fw.name, "action": f"policy {verdict['name']} ({in_zone} -> {out_zone}) permit, egress {out.unit}"
+                             "nat_src": final.src, "nat_dst": final.dst, "nat_port": final.port, "types": notes,
+                             **({"system": label} if label else {})})
+        hop = {"device": fw.name,
+               "action": f"{tag}policy {verdict['name']} ({in_zone} -> {out_zone}) permit, egress {out.unit}"
                + "".join(f"; {n}" for n in notes)}
         _ecmp(hop, ecmp_labels, None)
         return (hop, out, next_ip, None, final, None)
@@ -787,15 +801,16 @@ class Fabric:
     def _rule_from(r: dict[str, Any], zone: str, unit: str | None) -> bool:
         return zone in r["from_zone"] or (unit is not None and unit in r["from_interface"])
 
-    def _dnat(self, fw: SrxFirewall, zone: str, unit: str | None, pkt: "Pkt") -> tuple["Pkt", str | None]:
-        for r in fw.nat_rules("static"):
+    def _dnat(self, fw: SrxFirewall, zone: str, unit: str | None, pkt: "Pkt",
+              system: tuple[str, str] = ROOT) -> tuple["Pkt", str | None]:
+        for r in fw.nat_rules("static", system=system):
             if self._rule_from(r, zone, unit) and r["action"] == "prefix" and r["prefix"]:
                 net = ipaddress.ip_network(r["dst"][0], strict=False)
                 if pkt.dst in net:
                     to = ipaddress.ip_network(r["prefix"], strict=False)
                     new = to.network_address + (int(pkt.dst) - int(net.network_address))
                     return Pkt(pkt.src, new, pkt.proto, pkt.port), f"static NAT {r['name']}: dst {pkt.dst} -> {new}"
-        for r in fw.nat_rules("destination"):
+        for r in fw.nat_rules("destination", system=system):
             if not self._rule_from(r, zone, unit) or r["action"] in ("off",):
                 if self._rule_from(r, zone, unit) and r["action"] == "off" and \
                         any(pkt.dst in ipaddress.ip_network(d, strict=False) for d in r["dst"]):
@@ -803,7 +818,7 @@ class Fabric:
                 continue
             if any(pkt.dst in ipaddress.ip_network(d, strict=False) for d in r["dst"]) and \
                     (r["dst_port"] is None or (pkt.port is not None and str(pkt.port) == r["dst_port"])):
-                pool = fw.nat_pools("destination").get(r["pool"] or "")
+                pool = fw.nat_pools("destination", system=system).get(r["pool"] or "")
                 if not pool or not pool["addresses"]:
                     continue
                 new_port = pool["port"] or pkt.port
@@ -812,15 +827,17 @@ class Fabric:
                 return new, f"destination NAT {r['name']}: dst {pkt.dst} -> {new.dst}{port_note}"
         return pkt, None
 
-    def _snat(self, fw: SrxFirewall, in_zone: str, out_zone: str, out: L3If, pkt: "Pkt") -> tuple["Pkt", str | None]:
-        for r in fw.nat_rules("static"):  # reverse static NAT for traffic leaving towards the rule's zone
+    def _snat(self, fw: SrxFirewall, in_zone: str, out_zone: str, out: L3If, pkt: "Pkt",
+              system: tuple[str, str] = ROOT) -> tuple["Pkt", str | None]:
+        # reverse static NAT for traffic leaving towards the rule's zone
+        for r in fw.nat_rules("static", system=system):
             if out_zone in r["from_zone"] and r["action"] == "prefix" and r["prefix"]:
                 inner = ipaddress.ip_network(r["prefix"], strict=False)
                 if pkt.src in inner:
                     outer = ipaddress.ip_network(r["dst"][0], strict=False)
                     new = outer.network_address + (int(pkt.src) - int(inner.network_address))
                     return Pkt(new, pkt.dst, pkt.proto, pkt.port), f"static NAT {r['name']}: src {pkt.src} -> {new}"
-        for r in fw.nat_rules("source"):
+        for r in fw.nat_rules("source", system=system):
             if not (in_zone in r["from_zone"] and out_zone in r["to_zone"]):
                 continue
             if not any(pkt.src in ipaddress.ip_network(a, strict=False) for a in r["src"]):
@@ -832,7 +849,7 @@ class Fabric:
             if r["action"] == "interface":
                 return Pkt(out.ip.ip, pkt.dst, pkt.proto, pkt.port), \
                     f"source NAT {r['name']}: src {pkt.src} -> {out.ip.ip} (interface)"
-            pool = fw.nat_pools("source").get(r["pool"] or "")
+            pool = fw.nat_pools("source", system=system).get(r["pool"] or "")
             if pool and pool["addresses"]:
                 addr = pool["addresses"][pick(pool["addresses"], pkt)]
                 return Pkt(addr, pkt.dst, pkt.proto, pkt.port), \

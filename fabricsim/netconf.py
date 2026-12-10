@@ -201,11 +201,18 @@ class NetconfSession:
             out = ET.Element("configuration-text" if fmt != "text" else "output")
             out.text = text + "\n"
             return [out]
+        words, scope = cmd.split(), {}
+        for word in ("logical-system", "tenant"):  # "show security zones logical-system LSYS1"
+            if word in words[:-1]:
+                i = words.index(word)
+                scope[word] = words[i + 1]
+                del words[i:i + 2]
+        cmd = " ".join(words)
         if cmd not in CLI_COMMANDS:
             raise NetconfError(f"syntax error, expecting <command>: {cmd!r} not supported by the simulator "
                                f"(have: {', '.join(sorted(CLI_COMMANDS))})", "operation-not-supported")
         rpc, params = CLI_COMMANDS[cmd]
-        res = self._junos(rpc, dict(params))
+        res = self._junos(rpc, {**params, **scope})
         if fmt == "text":
             out = ET.Element("output")
             holder = ET.Element("x")

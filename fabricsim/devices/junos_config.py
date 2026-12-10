@@ -24,7 +24,7 @@ SINGLE_VALUE = {
     "protocol", "destination-port", "source-port", "mtu", "encapsulation", "instance-type",
     "route-distinguisher", "vrf-target", "inactivity-timeout", "encrypted-password", "class",
     "uid", "preference", "metric", "next-table", "router-id", "autonomous-system", "peer-as",
-    "local-address", "type", "pool", "redundancy-group", "family-type",
+    "local-address", "type", "pool", "redundancy-group", "family-type", "peer-unit", "maximum", "reserved",
 }
 # Mutually exclusive children under a given parent keyword.
 EXCLUSIVE = {"then": {"permit", "deny", "reject"}}

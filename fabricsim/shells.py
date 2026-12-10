@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from .devices import junos_config as jc
 from .devices.gpu import DEFAULT_NIC_QOS, EndpointDevice, GpuNode
 from .devices.sonic import VLAN_RE, RestconfError, SonicSwitch
-from .devices.srx import JunosRpcError, SrxFirewall
+from .devices.srx import LT_IFNAME, ROOT, SYSTEM_KEYS, SYSTEM_WORDS, JunosRpcError, SrxFirewall
 
 if TYPE_CHECKING:
     from .simulator import Simulator
@@ -558,12 +558,15 @@ class JunosShell(Shell):
         self.config_mode = False
         self.exclusive = False
         self.edit_path: list[str] = []
+        self.system = ROOT  # "set cli logical-system X" / "set cli tenant X"
 
     def banner(self) -> str:
         return f"--- JUNOS {self.dev.version} built 2024-01-01 00:00:00 UTC (simulated by fabric-sim)\n"
 
     def prompt(self) -> str:
         host = jc.value(self.dev.committed, "system", "host-name") or self.device
+        if self.system != ROOT:
+            host += f":{self.system[1]}"
         if self.config_mode:
             where = "[edit" + (" " + " ".join(self.edit_path) if self.edit_path else "") + "]"
             return f"\n{where}\n{self.user}@{host}# "
@@ -599,6 +602,8 @@ class JunosShell(Shell):
             return warn + "Entering configuration mode", 0
         if argv[0] == "show":
             return self._show(argv[1:])
+        if argv[:2] in (["set", "cli"], ["clear", "cli"]):
+            return self._cli_context(argv)
         if argv[:2] == ["request", "system"]:
             return "error: not supported by the simulator", 1
         return f"\n{' ' * 0}^\nunknown command.", 1
@@ -617,6 +622,42 @@ class JunosShell(Shell):
 
     mods: list[str] = []
 
+    def _cli_context(self, argv: list[str]) -> tuple[str, int]:
+        kind = {w: k for k, w in SYSTEM_WORDS.items()}.get(argv[2] if len(argv) > 2 else "")
+        if kind is None:
+            return "\nsyntax error, expecting <logical-system|tenant>.", 1
+        word = SYSTEM_WORDS[kind]
+        if argv[0] == "clear":
+            self.system = ROOT
+            return f"Cleared default {word.replace('-', ' ')}", 0
+        if len(argv) < 4:
+            return f"error: missing {word} name", 1
+        if argv[3] not in jc.node(self.dev.committed, SYSTEM_KEYS[kind]):
+            return f"error: {word} {argv[3]} does not exist", 1
+        self.system = (kind, argv[3])
+        return f"{word.replace('-', ' ').capitalize()}: {argv[3]}", 0
+
+    def _context_path(self) -> list[str]:
+        return [] if self.system == ROOT else [SYSTEM_KEYS[self.system[0]], self.system[1]]
+
+    def _scope_args(self, a: list[str]) -> tuple[list[str], dict[str, str]]:
+        """Strip 'logical-system X' / 'tenant X' from a show command; default to the CLI context."""
+        words, params = list(a), {}
+        for word in SYSTEM_WORDS.values():
+            if word in words and words.index(word) + 1 < len(words):
+                i = words.index(word)
+                params[word] = words[i + 1]
+                del words[i:i + 2]
+        if not params and self.system != ROOT:
+            params[SYSTEM_WORDS[self.system[0]]] = self.system[1]
+        return words, params
+
+    @staticmethod
+    def _system_header(fw: SrxFirewall, system: tuple[str, str]) -> list[str]:
+        if system == ROOT:
+            return []
+        return ["", f"{SYSTEM_WORDS[system[0]].replace('-', ' ').capitalize()}: {system[1]}"]
+
     def _help(self) -> str:
         if self.config_mode:
             return ("Configuration mode (simulated):\n  set <statement>        delete <statement>\n"
@@ -626,14 +667,23 @@ class JunosShell(Shell):
         return ("Operational mode (simulated):\n  show version | show interfaces terse | show security zones\n"
                 "  show security policies | show route | show lldp neighbors | show system commit\n"
                 "  show configuration [| display set] | show chassis hardware\n"
+                "  ... logical-system <name|all> | ... tenant <name|all>\n"
+                "  set cli logical-system <name> | set cli tenant <name> | clear cli logical-system|tenant\n"
                 "  configure [exclusive] | exit\n  Pipes: | match <re> | except <re> | count | display set")
 
     def _show(self, a: list[str]) -> tuple[str, int]:
         fw: SrxFirewall = self.dev
+        a, params = self._scope_args(a)
+        try:
+            systems = fw.scope(params)
+        except JunosRpcError as e:
+            return f"error: {e.message}", 1
+        scoped = bool(params)
         key = " ".join(a)
         if key.startswith("configuration"):
             path = a[1:]
-            tree = jc.node(fw.committed, *path) if path else fw.committed
+            full = self._context_path() + path
+            tree = jc.node(fw.committed, *full) if full else fw.committed
             if any(m.startswith("display set") for m in self.mods):
                 prefix = " ".join(path)
                 return "\n".join(("set " + prefix + line[3:]) if prefix else line
@@ -645,8 +695,9 @@ class JunosShell(Shell):
                     f"JUNOS Software Release [{fw.version}]"), 0
         if key in ("interfaces terse", "interfaces"):
             rows = []
-            units = fw.units()
-            for ifname in fw.phys_interfaces:
+            units = [u for u in fw.units() if not scoped or u["system"] in systems]
+            lt = [LT_IFNAME] if any(u["phys"] == LT_IFNAME for u in units) else []
+            for ifname in fw.phys_interfaces + lt:
                 admin = "up" if fw.port_admin_up(ifname) else "down"
                 link = "up" if fw.port_oper_up(ifname) else "down"
                 rows.append([ifname, admin, link, "", ""])
@@ -659,30 +710,43 @@ class JunosShell(Shell):
             return table(["Interface", "Admin", "Link", "Proto", "Local"], rows, sep="   "), 0
         if key == "security zones":
             out = []
-            for z, zcfg in jc.node(fw.committed, "security", "zones", "security-zone").items():
-                ifs = list(jc.node(zcfg, "interfaces"))
-                out += ["", f"Security zone: {z}", "  Send reset for non-SYN session TCP packets: Off",
-                        f"  Interfaces bound: {len(ifs)}", "  Interfaces:"] + [f"    {i}" for i in ifs]
+            for system in systems:
+                tree = fw.system_tree(system, fw.committed)
+                out += self._system_header(fw, system)
+                for z, zcfg in jc.node(tree, "security", "zones", "security-zone").items():
+                    ifs = list(jc.node(zcfg, "interfaces"))
+                    out += ["", f"Security zone: {z}", "  Send reset for non-SYN session TCP packets: Off",
+                            f"  Interfaces bound: {len(ifs)}", "  Interfaces:"] + [f"    {i}" for i in ifs]
             return "\n".join(out) or "No security zones configured", 0
         if key == "security policies":
             out = []
-            for fz, fcfg in jc.node(fw.committed, "security", "policies", "from-zone").items():
-                for tz in jc.node(fcfg, "to-zone"):
-                    out.append(f"From zone: {fz}, To zone: {tz}")
-                    for i, p in enumerate(fw.policies(fz, tz), 1):
-                        out += [f"  Policy: {p['name']}, State: enabled, Index: {i}, Scope Policy: 0, Sequence number: {i}",
-                                f"    Source addresses: {', '.join(p['source'])}",
-                                f"    Destination addresses: {', '.join(p['destination'])}",
-                                f"    Applications: {', '.join(p['application'])}",
-                                f"    Action: {p['action']}"]
+            for system in systems:
+                tree = fw.system_tree(system, fw.committed)
+                out += self._system_header(fw, system)
+                for fz, fcfg in jc.node(tree, "security", "policies", "from-zone").items():
+                    for tz in jc.node(fcfg, "to-zone"):
+                        out.append(f"From zone: {fz}, To zone: {tz}")
+                        for i, p in enumerate(fw.policies(fz, tz, system), 1):
+                            out += [f"  Policy: {p['name']}, State: enabled, Index: {i}, Scope Policy: 0, "
+                                    f"Sequence number: {i}",
+                                    f"    Source addresses: {', '.join(p['source'])}",
+                                    f"    Destination addresses: {', '.join(p['destination'])}",
+                                    f"    Applications: {', '.join(p['application'])}",
+                                    f"    Action: {p['action']}"]
             out.append("Default policy: deny-all")
             return "\n".join(out), 0
         if key.startswith("route"):
-            res = self._rpc("get-route-information")
+            res = self._rpc("get-route-information", params)
             out = []
+            shown: tuple[str, str] | None = None
             for tbl in res["route-information"][0].get("route-table", []):
                 name = tbl["table-name"][0]["data"]
                 rts = tbl.get("rt", [])
+                system = next(((k, tbl[f"{w}-name"][0]["data"]) for k, w in SYSTEM_WORDS.items()
+                               if f"{w}-name" in tbl), ROOT)
+                if system != shown:
+                    out += self._system_header(fw, system)
+                    shown = system
                 out += ["", f"{name}: {len(rts)} destinations, {len(rts)} routes ({len(rts)} active, 0 holddown, 0 hidden)",
                         "+ = Active Route, - = Last Active, * = Both", ""]
                 for rt in rts:
@@ -704,7 +768,7 @@ class JunosShell(Shell):
             if kind not in ("source", "destination", "static"):
                 return "\nsyntax error, expecting <source|destination|static>.", 1
             out = []
-            for r in fw.nat_rules(kind):
+            for r in (r for system in systems for r in fw.nat_rules(kind, system=system)):
                 out += [f"{kind.capitalize()} NAT rule: {r['name']:<24} Rule-set: {r['rule_set']}",
                         f"  From {'zone' if r['from_zone'] else 'interface'}         : {', '.join(r['from_zone'] or r['from_interface'])}"]
                 if r["to_zone"]:
@@ -712,7 +776,7 @@ class JunosShell(Shell):
                 out += [f"  Source addresses     : {', '.join(r['src'])}",
                         f"  Destination addresses: {', '.join(r['dst'])}" + (f"  port {r['dst_port']}" if r["dst_port"] else ""),
                         f"  Action               : {r['action']}" + (f" {r['pool'] or r['prefix']}" if r['pool'] or r['prefix'] else ""), ""]
-            for unit, ip in fw.proxy_arp() if kind != "source" else []:
+            for unit, ip in fw.proxy_arp(systems) if kind != "source" else []:
                 out.append(f"  proxy-arp {unit} {ip}")
             return "\n".join(out) or f"No {kind} NAT rules configured", 0
         if key == "system commit":
@@ -724,7 +788,7 @@ class JunosShell(Shell):
         return "\nsyntax error, expecting <command>.", 1
 
     def _full(self, words: list[str]) -> list[str]:
-        return self.edit_path + words
+        return self._context_path() + self.edit_path + words
 
     def _config(self, argv: list[str], raw: str) -> tuple[str, int]:
         fw: SrxFirewall = self.dev
@@ -740,7 +804,7 @@ class JunosShell(Shell):
                     return "warning: statement not found", 0
                 return "", 0
             if verb == "edit":
-                self.edit_path = self._full(argv[1:])
+                self.edit_path = self.edit_path + argv[1:]
                 return "", 0
             if verb == "up":
                 self.edit_path = self.edit_path[:-1]
@@ -752,7 +816,8 @@ class JunosShell(Shell):
                 raw = raw + " " + " ".join(self.mods)
                 if "compare" in raw:
                     return self._rpc("get-configuration", {"compare": "rollback", "rollback": "0"}).body.decode().rstrip(), 0
-                tree = jc.node(fw.candidate, *self.edit_path) if self.edit_path else fw.candidate
+                where = self._context_path() + self.edit_path
+                tree = jc.node(fw.candidate, *where) if where else fw.candidate
                 for w in argv[1:]:
                     if w == "|":
                         break

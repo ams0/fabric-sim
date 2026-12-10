@@ -34,7 +34,7 @@ A broadcast domain is the set of interfaces a frame can reach. It is built from:
 |---|---|
 | GPU node / host NICs and bonds with an `address` | endpoints, with their gateway and optional VLAN |
 | SONiC `VLAN_INTERFACE`, `INTERFACE`, `PORTCHANNEL_INTERFACE`, `LOOPBACK_INTERFACE` | SVIs, routed ports, loopbacks, each in its VRF |
-| SRX `interfaces ... unit N family inet address` | firewall interfaces, each in a zone and routing-instance |
+| SRX `interfaces ... unit N family inet address` | firewall interfaces, each in a zone and routing-instance of its system (root, logical or tenant system) |
 
 Two L3 interfaces can talk directly when they share a domain and a subnet: the equivalent of a
 successful ARP. When several interfaces in a domain own the same address (an anycast gateway),
@@ -48,7 +48,8 @@ the one on the nearest switch answers.
 - **Switches running BGP:** each switch routes on its own RIB per VRF: connected, then static,
   then BGP, with longest-prefix match and ECMP. See [BGP, EVPN and ECMP](routing.md).
 - **SRX:** each routing-instance has its own connected and static routes. A static route with
-  several next hops is ECMP.
+  several next hops is ECMP. Logical and tenant systems route separately from the root and from
+  each other; a pair of `lt-0/0/0` peer units is the only link between them.
 - **Hosts:** they deliver to their own subnet directly and send everything else to their
   gateway.
 
@@ -61,6 +62,9 @@ the one on the nearest switch answers.
   in zone Y needs a permitting policy from X to Y. The first matching policy wins, and otherwise
   the default deny applies. Return traffic of a permitted flow is allowed statefully.
   - Traffic addressed to the firewall itself needs `host-inbound-traffic` for that service.
+  - In a logical or tenant system, its own zones and policies apply. A packet crossing from one
+    system to another over `lt-0/0/0` is checked by both, and the trace names the system:
+    `[logical-system LSYS-A] policy ...`.
 - **SRX NAT:** see [NAT](nat.md).
 
 ## A trace

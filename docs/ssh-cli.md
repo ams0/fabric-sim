@@ -68,6 +68,8 @@ Operational mode:
 show version | show interfaces terse | show security zones | show security policies
 show security nat source|destination|static [rule all] | show route | show lldp neighbors
 show system commit | show configuration [| display set]
+... logical-system <name|all> | ... tenant <name|all>      (interfaces, zones, policies, route, nat)
+set cli logical-system <name> | set cli tenant <name> | clear cli logical-system|tenant
 ```
 
 Configuration mode (`configure`, or `configure exclusive` to lock):

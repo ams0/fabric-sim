@@ -26,7 +26,10 @@ known gaps.
   multihoming (use MCLAG), and no ARP suppression.
 - **SRX:** no BGP or OSPF (static routes only), no chassis clustering or reth interfaces, no
   aggregated Ethernet (`ae`), no IPsec, and no screens or IDP. Policies match zones, addresses
-  and applications; no users, schedulers or global policies.
+  and applications; no users, schedulers or global policies. Logical and tenant systems: every
+  user can configure every system (login classes don't scope users to one), there are no
+  interconnect logical systems (only `lt-0/0/0` peer units link systems), and security profiles
+  only enforce the policy, zone and NAT-rule maximums.
 - **SONiC:** no SAG / VRRP configuration objects. An anycast gateway is modelled by giving
   the same SVI address on several switches.
 

@@ -315,6 +315,12 @@ Commit check rejects: interfaces that don't exist on the model, a `vlan-id` with
 `vlan-tagging`, zone or routing-instance interfaces that aren't configured, an interface in two
 zones, unknown zones, address-book entries or applications in policies, and invalid routes.
 
+**Logical systems and tenant systems** (`logical-systems <name>`, `tenants <name>`) each get their
+own zones, policies, routing instances and NAT, bound to a `system security-profile`, and are
+linked through `lt-0/0/0` peer units. Operational RPCs and CLI show commands take
+`logical-system=<name|all>` / `tenant=<name|all>`, and `set cli logical-system <name>` scopes a CLI
+session. See [docs/srx.md](docs/srx.md#logical-systems-and-tenant-systems).
+
 ### SRX: NETCONF over SSH (`netconf_port`)
 This follows RFC 6241/6242 with base 1.0 and 1.1 framing, and works with **Juniper PyEZ** and
 **ncclient**. Supported operations:
