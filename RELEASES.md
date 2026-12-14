@@ -5,6 +5,28 @@ release automatically (`.github/workflows/release.yml`): CI runs, the container 
 as `ghcr.io/ams0/fabric-sim:X.Y.Z` and `:X.Y`, and the tag and GitHub Release are created with
 the entry below as the notes. Bump `version` in `pyproject.toml` to match first.
 
+## v0.8.0 - 2026-12-14
+
+- **First-run tour**: the first time a browser opens the UI, a welcome dialog explains the
+  simulator, plays a short example session and shows what the loaded topology contains. *Take the
+  tour* walks through the UI in 11 steps, each highlighting one part of the screen (pages, canvas,
+  templates, adding devices, inspector, *Apply*, Devices, Reachability, Routing, Docs). Arrow keys
+  move, Esc ends it, and *Tour* in the header replays it. See [Web UI](docs/ui.md#first-visit-and-the-tour).
+- **SRX logical systems and tenant systems**: `logical-systems <name>` and `tenants <name>` are
+  separate firewalls inside one SRX, each with its own zones, policies, address books,
+  applications, routing instances, static routes and NAT, bound to a `system security-profile`.
+  - `lt-0/0/0` units paired with `peer-unit` link systems; traffic crossing them is checked by
+    both systems' policies, and traces name the system (`[logical-system A] policy ...`).
+  - Commit check covers each system, units claimed by two systems, `lt-0/0/0` peers,
+    security-profile binding and maximums, and the tenant-system routing-instance rules.
+  - Interface, zone, policy, route and NAT RPCs take `logical-system=<name|all>` or
+    `tenant=<name|all>`, also over NETCONF. The Junos CLI has `show ... logical-system|tenant`
+    and `set cli logical-system|tenant <name>`. See [SRX](docs/srx.md#logical-systems-and-tenant-systems).
+- **Forgejo image build**: the Forgejo Actions workflow installs a docker client when the job
+  image has none, builds with host networking (BuildKit `RUN` steps could not resolve names on
+  hosts with IPv6 nameservers but no IPv6), and its UI, examples and docs smoke checks now
+  actually run.
+
 ## v0.7.1 - 2026-12-03
 
 - **New look**: the UI is restyled with white surfaces and a blue accent (slate and blue in the
