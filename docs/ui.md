@@ -6,11 +6,24 @@ through the [control API](control-api.md), so anything you do in it can be scrip
 The layout:
 - **Sidebar:** the pages (Topology, Devices, Routing, Reachability, Docs), the simulator's
   connection state, and the theme switcher.
-- **Header:** the topology name, sync state ("In sync" or "Unapplied changes"), the
+- **Header:** the topology name, *Tour*, sync state ("In sync" or "Unapplied changes"), the
   *Keep device config* switch, *Revert* and *Apply*.
 
 The UI has light and dark themes (Light / Dark / Auto in the sidebar). Auto follows your OS
 setting, and the choice is remembered per browser.
+
+## First visit and the tour
+
+The first time a browser opens the UI, a welcome dialog explains what the simulator is, plays a
+short example session, and shows what the loaded topology contains. **Take the tour** starts an
+11-step guided tour of the Topology page: each step highlights one part of the screen (the pages,
+the canvas, the toolbar, the inspector, *Apply*, then the Devices, Reachability, Routing and Docs
+pages) and explains it.
+
+- Move with *Next* and *Back* or the arrow keys; *Skip* or Esc ends the tour.
+- *Tour* in the header replays it at any time.
+- The welcome dialog appears once per browser (remembered in local storage under
+  `fabric-sim-onboarding`). Clear that key, or use a private window, to see it again.
 
 ## Topology
 

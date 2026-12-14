@@ -10,13 +10,14 @@ import { ReachabilityView } from './components/ReachabilityView'
 import { DevicesView } from './components/DevicesView'
 import { RoutingView } from './components/RoutingView'
 import type { TermSession } from './components/Terminal'
+import { markOnboardingDone, onboardingDone, Tour, TOUR_STEPS, Welcome } from './components/Tour'
 import { ThemeSwitcher, useTheme } from './theme'
 
 // xterm.js is ~300 kB: load the terminal dock only when the first terminal is opened.
 const DocsView = lazy(() => import('./components/DocsView').then((m) => ({ default: m.DocsView })))
 const TerminalDock = lazy(() => import('./components/Terminal').then((m) => ({ default: m.TerminalDock })))
 import {
-  BookOpen, Braces, CircleCheck, GitFork, CircleDot, Cpu, Download, Globe, LayoutGrid, Network, Redo2, Rocket, RotateCcw, Route, Server,
+  BookOpen, Braces, CircleCheck, Compass, GitFork, CircleDot, Cpu, Download, Globe, LayoutGrid, Network, Redo2, Rocket, RotateCcw, Route, Server,
   LibraryBig, Shield, Sparkles, Tags, TriangleAlert, Undo2, Upload, Waypoints,
 } from 'lucide-react'
 import { autoLayout, invalidLinks, linkEnds, needsLayout, newDevice, nicName, removeDevices, renameDevice, splitEnd } from './topology'
@@ -70,6 +71,9 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [configView, setConfigView] = useState<{ name: string; data: Record<string, unknown> } | null>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
+  const [showWelcome, setShowWelcome] = useState(() => !onboardingDone())
+  const [tourOpen, setTourOpen] = useState(false)
+  useEffect(() => { if (tab !== 'design') setTourOpen(false) }, [tab]) // back button / links end the tour
   const [connected, setConnected] = useState(true)
   const theme = useTheme()
   const [fitKey, setFitKey] = useState(0)
@@ -302,6 +306,13 @@ export default function App() {
     cables: draft.links.length,
     gpus: draft.devices.filter((d) => d.type === 'gpu_node').reduce((a, d) => a + Number(d.gpus ?? 8), 0),
   }
+  const startTour = () => {
+    markOnboardingDone()
+    setShowWelcome(false)
+    setSelection(null) // the inspector step describes the empty inspector
+    setTab('design')
+    setTourOpen(true)
+  }
   const NAV: [Tab, string, typeof Network][] = [['design', 'Topology', Network], ['devices', 'Devices', Server],
     ['routing', 'Routing', GitFork], ['reach', 'Reachability', Route], ['docs', 'Docs', BookOpen]]
 
@@ -315,9 +326,9 @@ export default function App() {
             <div className="brand-sub">GPU fabric simulator</div>
           </div>
         </div>
-        <nav className="nav-items">
+        <nav className="nav-items" data-tour="nav">
           {NAV.map(([k, label, Icon]) => (
-            <button key={k} className={`nav-item ${tab === k ? 'active' : ''}`} onClick={() => setTab(k)}>
+            <button key={k} className={`nav-item ${tab === k ? 'active' : ''}`} onClick={() => setTab(k)} data-tour={`nav-${k}`}>
               <Icon size={18} /> <span>{label}</span>
             </button>
           ))}
@@ -345,24 +356,29 @@ export default function App() {
             </div>
           </div>
           <div className="header-actions">
+            <button className="btn ghost" onClick={startTour} data-tour="tour-btn" title="Take the guided tour of the UI">
+              <Compass size={15} /> Tour
+            </button>
             {dirty
               ? <span className="status-pill warn"><CircleDot size={14} /> Unapplied changes</span>
               : <span className="status-pill ok"><CircleCheck size={14} /> In sync</span>}
-            <label className="switch" title="Keep device configuration (VLANs, firewall config, host IPs) for devices that still exist">
-              <input type="checkbox" checked={preserve} onChange={(e) => setPreserve(e.target.checked)} />
-              <span className="track"><span className="thumb" /></span> Keep device config
-            </label>
-            <button className="btn ghost" onClick={revert} disabled={!dirty}><Undo2 size={15} /> Revert</button>
-            <button className="btn primary" onClick={applyDraft} disabled={busy || !dirty}>
-              <Rocket size={15} /> {busy ? 'Applying…' : 'Apply'}
-            </button>
+            <div className="apply-group" data-tour="apply">
+              <label className="switch" title="Keep device configuration (VLANs, firewall config, host IPs) for devices that still exist">
+                <input type="checkbox" checked={preserve} onChange={(e) => setPreserve(e.target.checked)} />
+                <span className="track"><span className="thumb" /></span> Keep device config
+              </label>
+              <button className="btn ghost" onClick={revert} disabled={!dirty}><Undo2 size={15} /> Revert</button>
+              <button className="btn primary" onClick={applyDraft} disabled={busy || !dirty}>
+                <Rocket size={15} /> {busy ? 'Applying…' : 'Apply'}
+              </button>
+            </div>
           </div>
         </header>
 
         <div className={`content ${terms.length && termMode === 'max' ? 'hidden' : ''}`}>
         {tab === 'design' && (
           <div className="workspace">
-            <div className="canvas">
+            <div className="canvas" data-tour="canvas">
               <ReactFlowProvider>
                 <TopologyCanvas
                   draft={draft} status={status} liveMatches={liveMatches} catalog={catalog} selection={selection}
@@ -371,7 +387,7 @@ export default function App() {
                 />
               </ReactFlowProvider>
               <div className="float-toolbar" role="toolbar" aria-label="Topology tools">
-                <div className="tb-group">
+                <div className="tb-group" data-tour="templates">
                   <button className="tb-btn accent" data-tip="Generate a leaf/spine pod" onClick={() => setShowGen(true)} disabled={!catalog}>
                     <Sparkles size={17} /><span>Generate</span>
                   </button>
@@ -379,7 +395,7 @@ export default function App() {
                     <LibraryBig size={17} /><span>Examples</span>
                   </button>
                 </div>
-                <div className="tb-group">
+                <div className="tb-group" data-tour="add-device">
                   <button className="tb-btn" data-tip="Add SONiC switch" onClick={() => addDevice('sonic')}><Network size={17} /></button>
                   <button className="tb-btn" data-tip="Add SRX firewall" onClick={() => addDevice('srx')}><Shield size={17} /></button>
                   <button className="tb-btn" data-tip="Add GPU node" onClick={() => addDevice('gpu_node')}><Cpu size={17} /></button>
@@ -421,7 +437,7 @@ export default function App() {
                 <span><i className="lg draft" />draft</span>
               </div>
             </div>
-            <aside className="side">
+            <aside className="side" data-tour="inspector">
               {selDevice ? (
                 <DeviceInspector
                   device={selDevice} draft={draft} catalog={catalog}
@@ -519,6 +535,11 @@ export default function App() {
           )}
         </Modal>
       )}
+      {showWelcome && (
+        <Welcome counts={{ ...counts, name: draft.name }} onTour={startTour}
+                 onExplore={() => { markOnboardingDone(); setShowWelcome(false) }} />
+      )}
+      {tourOpen && <Tour steps={TOUR_STEPS} onClose={() => setTourOpen(false)} />}
       <div className="toasts" role="status">
         {toasts.map((t) => (
           <div key={t.id} className={`toast ${t.kind}`}>
