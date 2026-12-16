@@ -5,6 +5,21 @@ release automatically (`.github/workflows/release.yml`): CI runs, the container 
 as `ghcr.io/ams0/fabric-sim:X.Y.Z` and `:X.Y`, and the tag and GitHub Release are created with
 the entry below as the notes. Bump `version` in `pyproject.toml` to match first.
 
+## v0.10.0 - 2026-12-16
+
+- **Switch ports on the canvas**: every switch shows its faceplate, two rows like the real box
+  (`Ethernet0` top left, `Ethernet4` below it, uplinks at the right end); firewalls show their
+  ports in one row. Free ports are hollow, cabled ports filled. Hover a port for the far end, click
+  it to select its cable. Cables leave from the port they are plugged into. See
+  [Web UI](docs/ui.md#ports-and-nic-roles).
+- **NIC roles at a glance**: GPU nodes show one square per NIC in its role colour (frontend,
+  backend, storage, management) and per-role counts (`FE 1/1 · BE 8/8 · ST 0/2`; live, the NICs that
+  are up). Cables take the colour of the GPU NIC they connect; switch, firewall and host links are
+  *fabric*. Live state stays on top: red when oper down, dashed when unplugged, faded before Apply.
+  *Colour by NIC role* in the toolbar switches back to state-only colours.
+- Dragging from a free port cables that exact port.
+- Auto-layout spaces GPU nodes by their card width, so they no longer touch.
+
 ## v0.9.0 - 2026-12-16
 
 - **BMC type per GPU node**: `bmc: openbmc` (default for hand-added nodes, unchanged) or
