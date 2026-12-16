@@ -76,7 +76,8 @@ Each GPU node has a BMC of one of two types, chosen per node with `bmc` in the t
 | `openbmc` (default) | `Systems/1`, `Managers/1`, `Chassis/1`, `VirtualMedia/Cd` | `root` / `0penBmc` | `1.02.10` |
 | `idrac` | Dell iDRAC9: `Systems/System.Embedded.1`, `Managers/iDRAC.Embedded.1`, `VirtualMedia/CD`, plus Dell OEM data, BIOS settings and the job queue | `root` / `calvin` | `7.10.70.00` |
 
-`auth: {username, password}` replaces the factory login. The login in use is shown in the UI:
+Nodes you add by hand default to `openbmc`; the [pod generator](generator.md) gives every node
+`idrac` unless you pick otherwise. `auth: {username, password}` replaces the factory login. The login in use is shown in the UI:
 in the inspector (*BMC login*, and on the *Live* tab) and in the *Login* column of the Devices page.
 Log in with HTTP basic auth or a session token (`POST /redfish/v1/SessionService/Sessions`, then
 send the `X-Auth-Token` header; `DELETE` the session to log out).

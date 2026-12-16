@@ -73,6 +73,7 @@ def main(argv: list[str] | None = None) -> None:
     g.add_argument("--sonic-version", default="202405")
     g.add_argument("--gpu-model", default="H100")
     g.add_argument("--gpus-per-node", type=int, default=None, help="default: catalog value for the GPU model")
+    g.add_argument("--bmc", choices=["idrac", "openbmc"], default="idrac", help="BMC type of every GPU node")
     g.add_argument("--nic-profile", default="frontend-only")
     g.add_argument("--backend-fabric", action="store_true", help="add rail-optimised backend switches")
     g.add_argument("--roce-qos", action="store_true", help="pre-load lossless RoCE QoS on rail switches + NICs")
@@ -87,7 +88,7 @@ def main(argv: list[str] | None = None) -> None:
         spec = generate(name=args.name, spines=args.spines, leaves=args.leaves, gpus_per_leaf=args.gpus_per_leaf,
                         firewalls=args.firewalls, border_leaves=args.border_leaves, leaf_hwsku=args.leaf_hwsku,
                         spine_hwsku=args.spine_hwsku, sonic_version=args.sonic_version, gpu_model=args.gpu_model,
-                        gpus_per_node=args.gpus_per_node, nic_profile_name=args.nic_profile,
+                        gpus_per_node=args.gpus_per_node, bmc=args.bmc, nic_profile_name=args.nic_profile,
                         backend_fabric=args.backend_fabric, roce_qos=args.roce_qos, dual_homed=args.dual_homed,
                         bgp_evpn=args.bgp_evpn)
         Simulator(spec)  # validate

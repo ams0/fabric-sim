@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .catalog import GPU_CATALOG, SONIC_HWSKUS, SRX_MODELS, nic_profile
+from .catalog import BMC_TYPES, GPU_CATALOG, SONIC_HWSKUS, SRX_MODELS, nic_profile
 from .qos import roce_qos_template
 
 ROCE_NIC_QOS = {"trust": "dscp", "pfc": [3], "ecn": True, "roce_dscp": 26}
@@ -25,6 +25,7 @@ def generate(
     junos_version: str = "23.4R1.10",
     gpu_model: str = "H100",
     gpus_per_node: int | None = None,
+    bmc: str = "idrac",
     nic_profile_name: str = "frontend-only",
     backend_fabric: bool = False,
     rail_hwsku: str = "Mellanox-SN5600-O64",
@@ -57,6 +58,7 @@ def generate(
       simulator uses its idealised VXLAN model (VNIs join without a control plane).
     * SONiC switches get a ``gnmi_port``, SRX firewalls a ``netconf_port``, and
       every device an ``ssh_port`` for its CLI.
+    * Every GPU node gets the same ``bmc`` type: ``idrac`` (Dell iDRAC9, the default) or ``openbmc``.
     """
     if "nic_profile" in aliases:
         nic_profile_name = aliases.pop("nic_profile")
@@ -64,6 +66,8 @@ def generate(
         raise TypeError(f"unexpected parameters: {sorted(aliases)}")
     if gpus_per_node is None:
         gpus_per_node = GPU_CATALOG.get(gpu_model, {}).get("per_node", 8)
+    if bmc not in BMC_TYPES:
+        raise ValueError(f"unknown bmc {bmc!r} (use {', '.join(BMC_TYPES)})")
     nics_template = nic_profile(nic_profile_name)
     frontends = [n["name"] for n in nics_template if n["role"] == "frontend"] or [nics_template[0]["name"]]
     if dual_homed and len(frontends) < 2:
@@ -127,7 +131,7 @@ def generate(
             node_idx += 1
             gname = f"gpu{node_idx:02d}"
             node: dict[str, Any] = {
-                "name": gname, "type": "gpu_node", "gpus": gpus_per_node, "gpu_model": gpu_model,
+                "name": gname, "type": "gpu_node", "gpus": gpus_per_node, "gpu_model": gpu_model, "bmc": bmc,
                 "port": nxt("http"), "mgmt_ip": f"192.168.{1 + node_idx // 250}.{node_idx % 250 or 250}",
                 "nics": [dict(n) for n in nics_template]}
             devices.append(node)

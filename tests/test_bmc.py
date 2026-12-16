@@ -128,3 +128,18 @@ def test_custom_password_and_unknown_type():
     next(d for d in spec["devices"] if d["name"] == "gpu04")["bmc"] = "ilo"
     with pytest.raises(Exception, match="unknown bmc 'ilo'"):
         Simulator(spec)
+
+
+def test_generator_bmc_type():
+    from fabricsim.generator import generate
+
+    spec = generate(leaves=1, gpus_per_leaf=2, firewalls=0)
+    nodes = [d for d in spec["devices"] if d["type"] == "gpu_node"]
+    assert nodes and all(d["bmc"] == "idrac" for d in nodes)  # pod-wide default: Dell iDRAC
+    sim = Simulator(spec)
+    s = sim.devices[nodes[0]["name"]].summary()
+    assert s["credentials"]["password"] == "calvin" and s["bmc_label"] == "Dell iDRAC9"
+    assert all(d["bmc"] == "openbmc" for d in generate(leaves=1, gpus_per_leaf=2, firewalls=0, bmc="openbmc")["devices"]
+               if d["type"] == "gpu_node")
+    with pytest.raises(ValueError, match="unknown bmc"):
+        generate(bmc="ilo")

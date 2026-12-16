@@ -31,6 +31,7 @@ export interface GenParams {
   srx_model: string
   junos_version: string
   gpu_model: string
+  bmc: string
   gpus_per_node: number | null
   nic_profile: string
   backend_fabric: boolean
@@ -48,7 +49,7 @@ export function GeneratorDialog({ catalog, onClose, onGenerate }: {
   const [p, setP] = useState<GenParams>({
     name: 'gpu-pod', spines: 2, leaves: 4, gpus_per_leaf: 4, firewalls: 1, border_leaves: 1, internet: true,
     spine_hwsku: 'Accton-AS9726-32D', leaf_hwsku: 'Accton-AS9726-32D', sonic_version: '202405',
-    srx_model: 'SRX4600', junos_version: '23.4R1.10', gpu_model: 'H100', gpus_per_node: null,
+    srx_model: 'SRX4600', junos_version: '23.4R1.10', gpu_model: 'H100', gpus_per_node: null, bmc: 'idrac',
     nic_profile: 'frontend-only', backend_fabric: false, rail_hwsku: 'Mellanox-SN5600-O64',
     roce_qos: false, dual_homed: false, bgp_evpn: false,
   })
@@ -101,6 +102,10 @@ export function GeneratorDialog({ catalog, onClose, onGenerate }: {
         <label className="field"><span className="field-label">GPUs per node</span>
           <input type="number" min={0} value={p.gpus_per_node ?? ''} placeholder={String(t.gpu_node.gpu_models[p.gpu_model]?.per_node ?? 8)}
                  onChange={(e) => setP({ ...p, gpus_per_node: e.target.value === '' ? null : Number(e.target.value) })} /></label>
+        <label className="field"><span className="field-label">BMC type</span>
+          <select value={p.bmc} onChange={s('bmc')}>
+            {Object.entries(t.gpu_node.bmc_types).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+          </select></label>
         <label className="field span2"><span className="field-label">NIC layout per node</span>
           <select value={p.nic_profile} onChange={s('nic_profile')}>
             {Object.entries(t.gpu_node.nic_profiles).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}

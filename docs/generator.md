@@ -40,6 +40,7 @@ below pre-load day-0 configuration.
 | (API) `srx_model`, `junos_version` | `SRX4600`, `23.4R1.10` | |
 | `--gpu-model` / `gpu_model` | `H100` | [GPU catalog](gpu-nodes.md#gpu-catalog) model |
 | `--gpus-per-node` / `gpus_per_node` | per model | |
+| `--bmc` / `bmc` | `idrac` | BMC type of every GPU node: `idrac` (Dell iDRAC9) or `openbmc` ([BMC types](gpu-nodes.md#redfish-bmc)) |
 | `--nic-profile` / `nic_profile` | `frontend-only` | [NIC preset](gpu-nodes.md#nic-presets) |
 | `--backend-fabric` / `backend_fabric` | off | add rail switches for the backend NICs |
 | (API) `rail_hwsku` | `Mellanox-SN5600-O64` | rail switch SKU |
