@@ -5,6 +5,26 @@ release automatically (`.github/workflows/release.yml`): CI runs, the container 
 as `ghcr.io/ams0/fabric-sim:X.Y.Z` and `:X.Y`, and the tag and GitHub Release are created with
 the entry below as the notes. Bump `version` in `pyproject.toml` to match first.
 
+## v0.9.0 - 2026-12-16
+
+- **BMC type per GPU node**: `bmc: openbmc` (default for hand-added nodes, unchanged) or
+  `bmc: idrac`, set in the topology or with *BMC type* in the inspector. `idrac` serves the Dell
+  iDRAC9 Redfish layout (`Systems/System.Embedded.1`, `Managers/iDRAC.Embedded.1`,
+  `VirtualMedia/CD`), Dell OEM data with a service tag, the factory login `root` / `calvin`, iDRAC
+  firmware versions, BIOS attributes, and BIOS changes applied through iDRAC-style configuration
+  jobs at the next power-on or restart. See [GPU nodes](docs/gpu-nodes.md#redfish-bmc).
+  - Both types now have a system event log (power, boot override, virtual media, logins, jobs),
+    session logout and `Manager.Reset`.
+- **BMC web console**: every GPU node serves one at `/` on its port and under
+  `/devices/<name>/`: login, system summary and inventory, power, boot override, virtual media,
+  the event log, and on iDRAC nodes the BIOS settings and job queue. It works only through the
+  node's Redfish API.
+- **BMC login in the UI**: the status API now reports GPU nodes' BMC credentials (they were
+  missing), so the inspector, its *Live* tab and the Devices page show them, with links to the
+  console. Before a topology is applied, the inspector shows the factory login of the chosen type.
+- **Pod generator**: a pod-wide BMC type (`--bmc` / `bmc`, *BMC type* in the Generate dialog),
+  defaulting to Dell iDRAC.
+
 ## v0.8.0 - 2026-12-14
 
 - **First-run tour**: the first time a browser opens the UI, a welcome dialog explains the
