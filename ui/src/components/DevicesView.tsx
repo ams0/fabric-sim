@@ -73,7 +73,7 @@ export function DevicesView({ status, onOpen, toast, onTerminal }: {
               const platform =
                 d.type === 'sonic' ? `${d.hwsku} · SONiC ${d.version}`
                   : d.type === 'srx' ? `${d.model} · Junos ${d.version}`
-                    : d.type === 'gpu_node' ? `${d.gpus}× ${d.gpu_name ?? d.gpu_model} · ${nicLine(d.nics ?? [])}`
+                    : d.type === 'gpu_node' ? `${d.gpus}× ${d.gpu_name ?? d.gpu_model} · ${nicLine(d.nics ?? [])} · ${d.bmc_label ?? 'BMC'}`
                       : (d.nics ?? []).map((n) => n.address).filter(Boolean).join(', ')
               const [stCls, stLabel] =
                 d.type === 'gpu_node'
@@ -104,11 +104,16 @@ export function DevicesView({ status, onOpen, toast, onTerminal }: {
                     {d.listening_port && <span className="api"><span className="tag">HTTP</span><code>:{d.listening_port}</code></span>}
                     {d.listening?.netconf && <span className="api"><span className="tag">NETCONF</span><code>:{d.listening.netconf}</code></span>}
                     {d.listening?.gnmi && <span className="api"><span className="tag">gNMI</span><code>:{d.listening.gnmi}</code></span>}
+                    {d.type === 'gpu_node' && (
+                      <a href={d.listening_port ? `http://${host}:${d.listening_port}/` : `/devices/${d.name}/`} target="_blank"
+                         rel="noreferrer" className="api-docs" title={`${d.bmc_label ?? 'BMC'} web console`}>BMC console <ExternalLink size={12} /></a>
+                    )}
                     <a href={`/devices/${d.name}/docs`} target="_blank" rel="noreferrer" className="api-docs">docs <ExternalLink size={12} /></a>
                     </div>
                   </td>
                   <td className="small">
-                    {d.credentials ? <code>{d.credentials.username}:{d.credentials.password}</code> : <span className="muted">—</span>}
+                    {d.credentials ? <>{d.type === 'gpu_node' && <span className="muted">BMC </span>}<code>{d.credentials.username}:{d.credentials.password}</code></>
+                      : <span className="muted">—</span>}
                     {d.ssh && d.credentials && d.ssh.username !== d.credentials.username &&
                       <div className="muted">ssh <code>{d.ssh.username}:{d.ssh.password}</code></div>}
                   </td>

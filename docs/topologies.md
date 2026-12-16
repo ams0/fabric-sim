@@ -136,7 +136,8 @@ What the SRX configuration supports is described in the [SRX reference](srx.md).
 | `bonds` | - | bonds present at boot |
 | `power` | `on` | initial power state |
 | `os` | `ubuntu-22.04` | installed OS image |
-| `bmc_firmware` | `1.02.10` | BMC firmware version string (shown in Redfish) |
+| `bmc` | `openbmc` | BMC type: `openbmc` or `idrac` (Dell iDRAC9). Sets the Redfish layout and the factory login; see [GPU nodes](gpu-nodes.md#redfish-bmc) |
+| `bmc_firmware` | per `bmc` | BMC firmware version string (shown in Redfish) |
 | `provision_seconds` | `0` | simulated OS install time after a PXE/virtual-media boot |
 
 Each NIC is a name or a mapping:

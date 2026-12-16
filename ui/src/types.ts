@@ -35,6 +35,7 @@ export interface DeviceSpec {
   gpu_model?: string
   os?: string
   power?: string
+  bmc?: BmcType
   bmc_firmware?: string
   cpu_model?: string
   cpu_sockets?: number
@@ -46,6 +47,9 @@ export interface DeviceSpec {
   auth?: { username?: string; password?: string; enabled?: boolean }
   [k: string]: unknown
 }
+
+export type BmcType = 'openbmc' | 'idrac'
+export interface BmcTypeInfo { label: string; username: string; password: string; firmware: string[] }
 
 export type LinkTuple = [string, string]
 export type LinkSpec = LinkTuple | { id?: string; a: string; b: string }
@@ -76,6 +80,7 @@ export interface Catalog {
       nic_profiles: Record<string, { label: string; nics: NicSpec[] }>
       os_images: string[]
       bmc_firmware: string[]
+      bmc_types: Record<BmcType, BmcTypeInfo>
       defaults: Record<string, unknown>
     }
     host: { label: string; defaults: Record<string, unknown> }
@@ -145,6 +150,9 @@ export interface DeviceStatus {
   role?: string
   model?: string
   power_state?: string
+  bmc?: BmcType
+  bmc_label?: string
+  bmc_firmware?: string
   os?: string
   os_state?: string
   gpus?: number

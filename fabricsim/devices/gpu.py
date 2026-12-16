@@ -31,12 +31,13 @@ import time
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from ..common import mac_for, uuid_for
 from .base import Device
 
-from ..catalog import GPU_CATALOG, NIC_MODELS, NIC_ROLES, nic_profile
+from ..catalog import BMC_TYPES, GPU_CATALOG, NIC_MODELS, NIC_ROLES, nic_profile
+from .bmc_console import console_html
 
 
 class ConfigError(ValueError):
@@ -345,13 +346,40 @@ class Host(EndpointDevice):
         return s
 
 
+# Dell BIOS attributes the iDRAC flavour exposes (name -> (default, allowed values)).
+IDRAC_BIOS: dict[str, tuple[str, list[str]]] = {
+    "BootMode": ("Uefi", ["Uefi", "Bios"]),
+    "SysProfile": ("PerfOptimized", ["PerfOptimized", "PerfPerWattOptimizedDapc", "PerfPerWattOptimizedOs", "Custom"]),
+    "LogicalProc": ("Enabled", ["Enabled", "Disabled"]),
+    "ProcVirtualization": ("Enabled", ["Enabled", "Disabled"]),
+    "SriovGlobalEnable": ("Disabled", ["Enabled", "Disabled"]),
+    "PxeDev1EnDis": ("Enabled", ["Enabled", "Disabled"]),
+}
+
+
+def _service_tag(name: str) -> str:
+    """Dell-style 7-character service tag, stable per device name."""
+    digits = "0123456789BCDFGHJKLMNPQRSTVWXYZ"
+    n = int(uuid_for(name, "service-tag").replace("-", ""), 16)
+    return "".join(digits[(n >> (5 * i)) % len(digits)] for i in range(7))
+
+
 class GpuNode(EndpointDevice):
     type = "gpu_node"
     default_username = "root"
-    default_password = "0penBmc"
+
+    @property  # type: ignore[override]
+    def default_password(self) -> str:
+        """Factory BMC password of the node's BMC type (read before reset(), so fall back to openbmc)."""
+        return BMC_TYPES.get(str(self.spec.get("bmc", "openbmc")), BMC_TYPES["openbmc"])["password"]
 
     def reset(self) -> None:
         super().reset()
+        self.bmc = str(self.spec.get("bmc", "openbmc"))
+        if self.bmc not in BMC_TYPES:
+            raise ConfigError(f"{self.name}: unknown bmc {self.bmc!r} (use {', '.join(BMC_TYPES)})")
+        self.bmc_info = BMC_TYPES[self.bmc]
+        self.bmc_firmware = str(self.spec.get("bmc_firmware") or self.bmc_info["firmware"][0])
         model = str(self.spec.get("gpu_model", "H100"))
         info = GPU_CATALOG.get(model, {"name": model, "vendor": "NVIDIA", "arch": "custom", "memory_mib": 81920,
                                        "tdp_w": 700, "per_node": 8, "cpu": ("Intel(R) Xeon(R) Platinum 8480+", 2, 56)})
@@ -389,18 +417,29 @@ class GpuNode(EndpointDevice):
                                    "ready_at": 0.0}
         self.provision_seconds = float(self.spec.get("provision_seconds", 0))
         self.tokens: set[str] = set()
+        self.sessions: dict[str, str] = {}  # session id -> token
+        self.sel: list[dict[str, Any]] = []
+        self.bios = {k: v[0] for k, v in IDRAC_BIOS.items()} if self.bmc == "idrac" else {}
+        self.bios_pending: dict[str, str] = {}
+        self.jobs: dict[str, dict[str, Any]] = {}
 
     def export_state(self) -> dict[str, Any]:
         s = super().export_state()
         s.update(power_state=self.power_state, boot=copy.deepcopy(self.boot),
-                 virtual_media=copy.deepcopy(self.virtual_media), os=copy.deepcopy(self.os))
+                 virtual_media=copy.deepcopy(self.virtual_media), os=copy.deepcopy(self.os),
+                 bmc=self.bmc, sel=copy.deepcopy(self.sel), bios=copy.deepcopy(self.bios),
+                 bios_pending=copy.deepcopy(self.bios_pending), jobs=copy.deepcopy(self.jobs))
         return s
 
     def import_state(self, state: dict[str, Any]) -> None:
         super().import_state(state)
-        for k in ("power_state", "boot", "virtual_media", "os"):
+        for k in ("power_state", "boot", "virtual_media", "os", "sel"):
             if k in state:
                 setattr(self, k, copy.deepcopy(state[k]))
+        if state.get("bmc", "openbmc") == self.bmc:  # BIOS and jobs only mean something to the same BMC type
+            for k in ("bios", "bios_pending", "jobs"):
+                if k in state:
+                    setattr(self, k, copy.deepcopy(state[k]))
 
     def system_description(self) -> str:
         return f"{self.os.get('image')} ({len(self.gpus)}x {self.gpu_model})"
@@ -421,6 +460,13 @@ class GpuNode(EndpointDevice):
                 "cpu_model": self.cpu_model, "cpu_sockets": self.cpu_sockets, "cpu_cores": self.cpu_cores,
                 "memory_gib": self.memory_gib}
 
+    # ---- event log -------------------------------------------------------
+    def log(self, message: str, severity: str = "OK") -> None:
+        n = int(self.sel[-1]["Id"]) + 1 if self.sel else 1
+        self.sel.append({"Id": str(n), "Created": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
+                         "Severity": severity, "Message": message})
+        del self.sel[:-200]
+
     # ---- power / boot ----------------------------------------------------
     def reset_action(self, reset_type: str) -> None:
         valid = {"On", "ForceOff", "GracefulShutdown", "ForceRestart", "GracefulRestart", "PowerCycle",
@@ -428,16 +474,21 @@ class GpuNode(EndpointDevice):
         if reset_type not in valid:
             raise HTTPException(400, f"invalid ResetType {reset_type}")
         if reset_type in ("ForceOff", "GracefulShutdown"):
+            if self.power_state == "On":
+                self.log(f"Server power off ({reset_type})")
             self.power_state = "Off"
             return
         if reset_type in ("On", "ForceOn") and self.power_state == "On":
             return
         if reset_type == "Nmi":
+            self.log("NMI sent to the host", "Warning")
             return
+        self.log(f"Server power on ({reset_type})")
         self.power_state = "On"
         self._boot()
 
     def _boot(self) -> None:
+        self._run_jobs()
         target = self.boot["BootSourceOverrideTarget"]
         enabled = self.boot["BootSourceOverrideEnabled"]
         if enabled != "Disabled" and target in ("Cd", "UsbCd") and self.virtual_media["Inserted"]:
@@ -455,18 +506,78 @@ class GpuNode(EndpointDevice):
         self.bonds = {}
         self.os = {"image": image, "state": "installing" if self.provision_seconds else "installed",
                    "ready_at": time.time() + self.provision_seconds}
+        self.log(f"Host OS installation started: {image}")
+
+    # ---- BIOS configuration jobs (iDRAC) -----------------------------------
+    def bios_set_pending(self, attrs: dict[str, Any]) -> None:
+        for k, v in attrs.items():
+            if k not in IDRAC_BIOS:
+                raise HTTPException(400, f"SYS413: unknown BIOS attribute {k}")
+            if str(v) not in IDRAC_BIOS[k][1]:
+                raise HTTPException(400, f"SYS426: invalid value {v!r} for {k} (allowed: {', '.join(IDRAC_BIOS[k][1])})")
+        self.bios_pending.update({k: str(v) for k, v in attrs.items()})
+
+    def bios_job(self) -> str:
+        if not self.bios_pending:
+            raise HTTPException(400, "SYS011: no pending BIOS changes to apply")
+        if any(j["JobState"] == "Scheduled" and j["JobType"] == "BIOSConfiguration" for j in self.jobs.values()):
+            raise HTTPException(400, "SYS012: a BIOS configuration job is already scheduled")
+        jid = f"JID_{int(time.time() * 1000) % 10**12:012d}"
+        while jid in self.jobs:
+            jid = f"JID_{int(jid[4:]) + 1:012d}"
+        self.jobs[jid] = {"Id": jid, "Name": "Configure: BIOS.Setup.1-1", "JobType": "BIOSConfiguration",
+                          "JobState": "Scheduled", "PercentComplete": 0, "MessageId": "JCP001",
+                          "Message": "Task successfully scheduled.",
+                          "StartTime": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())}
+        self.log(f"Job {jid} scheduled: BIOS configuration")
+        return jid
+
+    def _run_jobs(self) -> None:
+        """Scheduled BIOS jobs run during POST, i.e. on the next power-on or restart."""
+        for j in self.jobs.values():
+            if j["JobState"] == "Scheduled" and j["JobType"] == "BIOSConfiguration":
+                self.bios.update(self.bios_pending)
+                self.bios_pending = {}
+                j.update(JobState="Completed", PercentComplete=100, MessageId="PR19",
+                         Message="Job completed successfully.",
+                         EndTime=time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()))
+                self.log(f"Job {j['Id']} completed: BIOS configuration applied")
 
     # ---- Redfish documents -------------------------------------------
+    @property
+    def rf_paths(self) -> dict[str, str]:
+        b = self.bmc_info
+        m = f"/redfish/v1/Managers/{b['manager']}"
+        return {"system": f"/redfish/v1/Systems/{b['system']}", "manager": m,
+                "chassis": f"/redfish/v1/Chassis/{b['chassis']}", "media": f"{m}/VirtualMedia/{b['media']}",
+                "sel": f"{m}/LogServices/{b['sel']}"}
+
+    def server_model(self) -> str:
+        if self.spec.get("model"):
+            return str(self.spec["model"])
+        server = self.gpu_info.get("server", "SYS-821GE-TNHR")
+        if self.bmc == "idrac" and not str(server).startswith("PowerEdge"):
+            return "PowerEdge XE9680"
+        return server
+
+    def serial_number(self) -> str:
+        return _service_tag(self.name) if self.bmc == "idrac" else self.serial
+
     def rf_system(self) -> dict[str, Any]:
-        return {
-            "@odata.id": "/redfish/v1/Systems/1",
+        sp = self.rf_paths["system"]
+        oem: dict[str, Any] = {"FabricSim": {"OsImage": self.os["image"], "OsState": self.os_state()}}
+        if self.bmc == "idrac":
+            oem["Dell"] = {"DellSystem": {"ChassisServiceTag": self.serial_number(), "SystemGeneration": "16G Monolithic",
+                                          "BIOSReleaseDate": "08/14/2026", "@odata.type": "#DellSystem.v1_4_0.DellSystem"}}
+        doc = {
+            "@odata.id": sp,
             "@odata.type": "#ComputerSystem.v1_20_0.ComputerSystem",
-            "Id": "1",
-            "Name": self.name,
+            "Id": self.bmc_info["system"],
+            "Name": self.name if self.bmc == "openbmc" else "System",
             "HostName": self.name,
-            "Manufacturer": self.spec.get("manufacturer", "Supermicro"),
-            "Model": self.spec.get("model") or self.gpu_info.get("server", "SYS-821GE-TNHR"),
-            "SerialNumber": self.serial,
+            "Manufacturer": self.spec.get("manufacturer", "Dell Inc." if self.bmc == "idrac" else "Supermicro"),
+            "Model": self.server_model(),
+            "SerialNumber": self.serial_number(),
             "UUID": uuid_for(self.name, "system"),
             "PowerState": self.power_state,
             "Status": {"State": "Enabled", "Health": "OK"},
@@ -476,30 +587,35 @@ class GpuNode(EndpointDevice):
             "ProcessorSummary": {"Count": self.cpu_sockets, "CoreCount": self.cpu_sockets * self.cpu_cores,
                                  "Model": self.cpu_model},
             "MemorySummary": {"TotalSystemMemoryGiB": self.memory_gib},
-            "Processors": {"@odata.id": "/redfish/v1/Systems/1/Processors"},
-            "EthernetInterfaces": {"@odata.id": "/redfish/v1/Systems/1/EthernetInterfaces"},
+            "Processors": {"@odata.id": f"{sp}/Processors"},
+            "EthernetInterfaces": {"@odata.id": f"{sp}/EthernetInterfaces"},
             "Actions": {"#ComputerSystem.Reset": {
-                "target": "/redfish/v1/Systems/1/Actions/ComputerSystem.Reset",
+                "target": f"{sp}/Actions/ComputerSystem.Reset",
                 "ResetType@Redfish.AllowableValues": ["On", "ForceOff", "GracefulShutdown", "ForceRestart",
                                                       "GracefulRestart", "PowerCycle"],
             }},
-            "Oem": {"FabricSim": {"OsImage": self.os["image"], "OsState": self.os_state()}},
+            "Oem": oem,
         }
+        if self.bmc == "idrac":
+            doc["Bios"] = {"@odata.id": f"{sp}/Bios"}
+            doc["Links"] = {"ManagedBy": [{"@odata.id": self.rf_paths["manager"]}]}
+        return doc
 
     def rf_processor(self, pid: str) -> dict[str, Any] | None:
+        sp = self.rf_paths["system"]
         base = {"@odata.type": "#Processor.v1_18_0.Processor", "Status": {"State": "Enabled", "Health": "OK"}}
         if pid.startswith("CPU_"):
             i = int(pid[4:])
             if i >= self.cpu_sockets:
                 return None
-            return dict(base, **{"@odata.id": f"/redfish/v1/Systems/1/Processors/{pid}", "Id": pid, "Name": pid,
+            return dict(base, **{"@odata.id": f"{sp}/Processors/{pid}", "Id": pid, "Name": pid,
                                  "ProcessorType": "CPU", "Model": self.cpu_model, "TotalCores": self.cpu_cores})
         if pid.startswith("GPU_"):
             i = int(pid[4:])
             if i >= len(self.gpus):
                 return None
             g = self.gpus[i]
-            return dict(base, **{"@odata.id": f"/redfish/v1/Systems/1/Processors/{pid}", "Id": pid, "Name": pid,
+            return dict(base, **{"@odata.id": f"{sp}/Processors/{pid}", "Id": pid, "Name": pid,
                                  "ProcessorType": "GPU", "Model": g["name"], "SerialNumber": g["serial"],
                                  "UUID": g["uuid"].removeprefix("GPU-"),
                                  "Manufacturer": "Advanced Micro Devices, Inc." if g["vendor"] == "AMD" else "NVIDIA Corporation",
@@ -511,7 +627,7 @@ class GpuNode(EndpointDevice):
         n = self.nics.get(nic)
         if not n:
             return None
-        return {"@odata.id": f"/redfish/v1/Systems/1/EthernetInterfaces/{nic}",
+        return {"@odata.id": f"{self.rf_paths['system']}/EthernetInterfaces/{nic}",
                 "@odata.type": "#EthernetInterface.v1_9_0.EthernetInterface", "Id": nic, "Name": nic,
                 "MACAddress": n["mac"], "PermanentMACAddress": n["mac"], "SpeedMbps": n["speed_mbps"],
                 "MTUSize": n["mtu"], "Description": f"{n.get('model') or 'NIC'} ({n['role']})",
@@ -519,10 +635,33 @@ class GpuNode(EndpointDevice):
                 "LinkStatus": "LinkUp" if self.port_oper_up(nic) else "LinkDown",
                 "Status": {"State": "Enabled", "Health": "OK"}}
 
+    def rf_manager(self) -> dict[str, Any]:
+        p = self.rf_paths
+        doc: dict[str, Any] = {
+            "@odata.id": p["manager"], "@odata.type": "#Manager.v1_17_0.Manager", "Id": self.bmc_info["manager"],
+            "Name": "BMC" if self.bmc == "openbmc" else "Manager", "ManagerType": "BMC",
+            "FirmwareVersion": self.bmc_firmware, "Status": {"State": "Enabled", "Health": "OK"},
+            "VirtualMedia": {"@odata.id": f"{p['manager']}/VirtualMedia"},
+            "LogServices": {"@odata.id": f"{p['manager']}/LogServices"},
+            "Actions": {"#Manager.Reset": {"target": f"{p['manager']}/Actions/Manager.Reset",
+                                           "ResetType@Redfish.AllowableValues": ["GracefulRestart"]}},
+        }
+        if self.bmc == "idrac":
+            doc.update(Model="16G Monolithic", Oem={"Dell": {"DelliDRACCard": {
+                "@odata.type": "#DelliDRACCard.v1_1_0.DelliDRACCard", "IPMIVersion": "2.0",
+                "URLString": f"https://{self.mgmt_ip or self.name}:443"}}})
+            doc["Jobs"] = {"@odata.id": f"{p['manager']}/Jobs"}
+            doc["Attributes"] = {"@odata.id": f"{p['manager']}/Attributes"}
+        return doc
+
     # ---- app -------------------------------------------------------------
     def build_app(self) -> FastAPI:
-        app = FastAPI(title=f"GPU node {self.name}", description="Simulated Redfish BMC + host agent")
+        app = FastAPI(title=f"GPU node {self.name}",
+                      description=f"Simulated Redfish BMC ({self.bmc_info['label']}) + host agent. "
+                                  f"BMC web console at /")
         dev = self
+        P = self.rf_paths
+        S, M, C, VM, SEL = P["system"], P["manager"], P["chassis"], P["media"], P["sel"]
 
         async def rf_auth(request: Request) -> str:
             if not dev.auth_enabled:
@@ -544,24 +683,34 @@ class GpuNode(EndpointDevice):
             return {"@odata.id": odata_id, "Name": name, "Members@odata.count": len(members),
                     "Members": [{"@odata.id": f"{odata_id}/{m}"} for m in members]}
 
+        @app.get("/", include_in_schema=False)
+        async def console():
+            return HTMLResponse(console_html(dev))
+
         @app.get("/redfish/v1")
         @app.get("/redfish/v1/")
         async def root():
-            return {"@odata.id": "/redfish/v1", "@odata.type": "#ServiceRoot.v1_15_0.ServiceRoot", "Id": "RootService",
-                    "Name": "Root Service", "RedfishVersion": "1.17.0", "UUID": uuid_for(dev.name, "bmc"),
-                    "Systems": {"@odata.id": "/redfish/v1/Systems"},
-                    "Managers": {"@odata.id": "/redfish/v1/Managers"},
-                    "Chassis": {"@odata.id": "/redfish/v1/Chassis"},
-                    "SessionService": {"@odata.id": "/redfish/v1/SessionService"},
-                    "Links": {"Sessions": {"@odata.id": "/redfish/v1/SessionService/Sessions"}}}
+            doc = {"@odata.id": "/redfish/v1", "@odata.type": "#ServiceRoot.v1_15_0.ServiceRoot", "Id": "RootService",
+                   "Name": "Root Service", "RedfishVersion": "1.17.0", "UUID": uuid_for(dev.name, "bmc"),
+                   "Systems": {"@odata.id": "/redfish/v1/Systems"},
+                   "Managers": {"@odata.id": "/redfish/v1/Managers"},
+                   "Chassis": {"@odata.id": "/redfish/v1/Chassis"},
+                   "SessionService": {"@odata.id": "/redfish/v1/SessionService"},
+                   "Links": {"Sessions": {"@odata.id": "/redfish/v1/SessionService/Sessions"}}}
+            if dev.bmc == "idrac":
+                doc.update(Vendor="Dell", Product="Integrated Dell Remote Access Controller")
+            return doc
 
         @app.post("/redfish/v1/SessionService/Sessions")
         async def login(request: Request):
             body = await request.json()
             if body.get("UserName") != dev.username or body.get("Password") != dev.password:
+                dev.log(f"Login failed for user {body.get('UserName')!r}", "Warning")
                 raise HTTPException(401, "invalid credentials")
             tok = secrets.token_hex(16)
             dev.tokens.add(tok)
+            dev.sessions[tok[:8]] = tok
+            dev.log(f"Session opened for user {dev.username}")
             return JSONResponse({"@odata.id": f"/redfish/v1/SessionService/Sessions/{tok[:8]}", "Id": tok[:8],
                                  "UserName": dev.username}, status_code=201,
                                 headers={"X-Auth-Token": tok,
@@ -569,15 +718,23 @@ class GpuNode(EndpointDevice):
 
         a = [Depends(rf_auth)]
 
+        @app.delete("/redfish/v1/SessionService/Sessions/{sid}", dependencies=a)
+        async def logout(sid: str):
+            tok = dev.sessions.pop(sid, None)
+            if tok is None:
+                raise HTTPException(404, "not found")
+            dev.tokens.discard(tok)
+            return Response(status_code=204)
+
         @app.get("/redfish/v1/Systems", dependencies=a)
         async def systems():
-            return coll("/redfish/v1/Systems", ["1"], "Computer System Collection")
+            return coll("/redfish/v1/Systems", [dev.bmc_info["system"]], "Computer System Collection")
 
-        @app.get("/redfish/v1/Systems/1", dependencies=a)
+        @app.get(S, dependencies=a)
         async def system():
             return dev.rf_system()
 
-        @app.patch("/redfish/v1/Systems/1", dependencies=a)
+        @app.patch(S, dependencies=a)
         async def patch_system(request: Request):
             body = await request.json()
             boot = body.get("Boot", {})
@@ -590,31 +747,34 @@ class GpuNode(EndpointDevice):
             for k in ("BootSourceOverrideTarget", "BootSourceOverrideEnabled", "BootSourceOverrideMode"):
                 if k in boot:
                     dev.boot[k] = boot[k]
+            if boot:
+                dev.log(f"Boot override set: {dev.boot['BootSourceOverrideTarget']} "
+                        f"({dev.boot['BootSourceOverrideEnabled']})")
             return Response(status_code=204)
 
-        @app.post("/redfish/v1/Systems/1/Actions/ComputerSystem.Reset", dependencies=a)
+        @app.post(f"{S}/Actions/ComputerSystem.Reset", dependencies=a)
         async def reset(request: Request):
             body = await request.json()
             dev.reset_action(body.get("ResetType", ""))
             return Response(status_code=204)
 
-        @app.get("/redfish/v1/Systems/1/Processors", dependencies=a)
+        @app.get(f"{S}/Processors", dependencies=a)
         async def processors():
             ids = [f"CPU_{i}" for i in range(dev.cpu_sockets)] + [f"GPU_{i}" for i in range(len(dev.gpus))]
-            return coll("/redfish/v1/Systems/1/Processors", ids, "Processors Collection")
+            return coll(f"{S}/Processors", ids, "Processors Collection")
 
-        @app.get("/redfish/v1/Systems/1/Processors/{pid}", dependencies=a)
+        @app.get(S + "/Processors/{pid}", dependencies=a)
         async def processor(pid: str):
             p = dev.rf_processor(pid)
             if p is None:
                 raise HTTPException(404, "not found")
             return p
 
-        @app.get("/redfish/v1/Systems/1/EthernetInterfaces", dependencies=a)
+        @app.get(f"{S}/EthernetInterfaces", dependencies=a)
         async def eths():
-            return coll("/redfish/v1/Systems/1/EthernetInterfaces", list(dev.nics), "Ethernet Interfaces")
+            return coll(f"{S}/EthernetInterfaces", list(dev.nics), "Ethernet Interfaces")
 
-        @app.get("/redfish/v1/Systems/1/EthernetInterfaces/{nic}", dependencies=a)
+        @app.get(S + "/EthernetInterfaces/{nic}", dependencies=a)
         async def eth(nic: str):
             e = dev.rf_ethernet(nic)
             if e is None:
@@ -623,48 +783,130 @@ class GpuNode(EndpointDevice):
 
         @app.get("/redfish/v1/Managers", dependencies=a)
         async def managers():
-            return coll("/redfish/v1/Managers", ["1"], "Manager Collection")
+            return coll("/redfish/v1/Managers", [dev.bmc_info["manager"]], "Manager Collection")
 
-        @app.get("/redfish/v1/Managers/1", dependencies=a)
+        @app.get(M, dependencies=a)
         async def manager():
-            return {"@odata.id": "/redfish/v1/Managers/1", "Id": "1", "Name": "BMC", "ManagerType": "BMC",
-                    "FirmwareVersion": dev.spec.get("bmc_firmware", "1.02.10"), "Status": {"State": "Enabled", "Health": "OK"},
-                    "VirtualMedia": {"@odata.id": "/redfish/v1/Managers/1/VirtualMedia"}}
+            return dev.rf_manager()
 
-        @app.get("/redfish/v1/Managers/1/VirtualMedia", dependencies=a)
+        @app.post(f"{M}/Actions/Manager.Reset", dependencies=a)
+        async def manager_reset():
+            dev.tokens.clear()  # a BMC reboot drops every session
+            dev.sessions.clear()
+            dev.log(f"{dev.bmc_info['label']} was reset")
+            return Response(status_code=204)
+
+        @app.get(f"{M}/VirtualMedia", dependencies=a)
         async def vms():
-            return coll("/redfish/v1/Managers/1/VirtualMedia", ["Cd"], "Virtual Media")
+            return coll(f"{M}/VirtualMedia", [dev.bmc_info["media"]], "Virtual Media")
 
-        @app.get("/redfish/v1/Managers/1/VirtualMedia/Cd", dependencies=a)
+        @app.get(VM, dependencies=a)
         async def vm():
             return dict(dev.virtual_media, **{
-                "@odata.id": "/redfish/v1/Managers/1/VirtualMedia/Cd", "Id": "Cd", "MediaTypes": ["CD", "DVD"],
+                "@odata.id": VM, "Id": dev.bmc_info["media"], "MediaTypes": ["CD", "DVD"],
                 "Actions": {
-                    "#VirtualMedia.InsertMedia": {"target": "/redfish/v1/Managers/1/VirtualMedia/Cd/Actions/VirtualMedia.InsertMedia"},
-                    "#VirtualMedia.EjectMedia": {"target": "/redfish/v1/Managers/1/VirtualMedia/Cd/Actions/VirtualMedia.EjectMedia"},
+                    "#VirtualMedia.InsertMedia": {"target": f"{VM}/Actions/VirtualMedia.InsertMedia"},
+                    "#VirtualMedia.EjectMedia": {"target": f"{VM}/Actions/VirtualMedia.EjectMedia"},
                 }})
 
-        @app.post("/redfish/v1/Managers/1/VirtualMedia/Cd/Actions/VirtualMedia.InsertMedia", dependencies=a)
+        @app.post(f"{VM}/Actions/VirtualMedia.InsertMedia", dependencies=a)
         async def insert(request: Request):
             body = await request.json()
             if not body.get("Image"):
                 raise HTTPException(400, "Image is required")
             dev.virtual_media.update(Image=body["Image"], Inserted=True)
+            dev.log(f"Virtual media inserted: {body['Image']}")
             return Response(status_code=204)
 
-        @app.post("/redfish/v1/Managers/1/VirtualMedia/Cd/Actions/VirtualMedia.EjectMedia", dependencies=a)
+        @app.post(f"{VM}/Actions/VirtualMedia.EjectMedia", dependencies=a)
         async def eject():
+            if dev.virtual_media["Inserted"]:
+                dev.log("Virtual media ejected")
             dev.virtual_media.update(Image=None, Inserted=False)
             return Response(status_code=204)
 
+        @app.get(f"{M}/LogServices", dependencies=a)
+        async def log_services():
+            return coll(f"{M}/LogServices", [dev.bmc_info["sel"]], "Log Service Collection")
+
+        @app.get(SEL, dependencies=a)
+        async def log_service():
+            return {"@odata.id": SEL, "Id": dev.bmc_info["sel"], "Name": "System Event Log", "OverWritePolicy": "WrapsWhenFull",
+                    "Entries": {"@odata.id": f"{SEL}/Entries"},
+                    "Actions": {"#LogService.ClearLog": {"target": f"{SEL}/Actions/LogService.ClearLog"}}}
+
+        @app.get(f"{SEL}/Entries", dependencies=a)
+        async def log_entries():
+            entries = [dict(e, **{"@odata.id": f"{SEL}/Entries/{e['Id']}", "EntryType": "SEL", "Name": "Log Entry"})
+                       for e in reversed(dev.sel)]
+            return {"@odata.id": f"{SEL}/Entries", "Name": "Log Entries", "Members@odata.count": len(entries),
+                    "Members": entries}
+
+        @app.post(f"{SEL}/Actions/LogService.ClearLog", dependencies=a)
+        async def log_clear():
+            dev.sel = []
+            dev.log("Log cleared")
+            return Response(status_code=204)
+
+        if dev.bmc == "idrac":
+            @app.get(f"{S}/Bios", dependencies=a)
+            async def bios():
+                return {"@odata.id": f"{S}/Bios", "@odata.type": "#Bios.v1_2_1.Bios", "Id": "Bios",
+                        "Name": "BIOS Configuration Current Settings", "Attributes": dict(dev.bios),
+                        "@Redfish.Settings": {"SettingsObject": {"@odata.id": f"{S}/Bios/Settings"},
+                                              "SupportedApplyTimes": ["OnReset", "Immediate"]}}
+
+            @app.get(f"{S}/Bios/Settings", dependencies=a)
+            async def bios_settings():
+                return {"@odata.id": f"{S}/Bios/Settings", "Id": "Settings", "Name": "BIOS Configuration Pending Settings",
+                        "Attributes": dict(dev.bios_pending)}
+
+            @app.patch(f"{S}/Bios/Settings", dependencies=a)
+            async def bios_patch(request: Request):
+                body = await request.json()
+                dev.bios_set_pending(body.get("Attributes") or {})
+                apply = (body.get("@Redfish.SettingsApplyTime") or {}).get("ApplyTime")
+                if apply in ("OnReset", "Immediate"):
+                    jid = dev.bios_job()
+                    if apply == "Immediate" and dev.power_state == "On":
+                        dev.reset_action("ForceRestart")
+                    return Response(status_code=202, headers={"Location": f"{M}/Jobs/{jid}"})
+                return Response(status_code=200)
+
+            @app.get(f"{M}/Jobs", dependencies=a)
+            async def jobs():
+                return coll(f"{M}/Jobs", list(dev.jobs), "JobQueue")
+
+            @app.post(f"{M}/Jobs", dependencies=a)
+            async def job_create(request: Request):
+                body = await request.json()
+                if body.get("TargetSettingsURI") != f"{S}/Bios/Settings":
+                    raise HTTPException(400, f"SUP001: TargetSettingsURI must be {S}/Bios/Settings")
+                jid = dev.bios_job()
+                return JSONResponse({}, status_code=200, headers={"Location": f"{M}/Jobs/{jid}"})
+
+            @app.get(M + "/Jobs/{jid}", dependencies=a)
+            async def job(jid: str):
+                j = dev.jobs.get(jid)
+                if j is None:
+                    raise HTTPException(404, "not found")
+                return dict(j, **{"@odata.id": f"{M}/Jobs/{jid}", "@odata.type": "#DellJob.v1_5_0.DellJob"})
+
+            @app.get(f"{M}/Attributes", dependencies=a)
+            async def idrac_attributes():
+                return {"@odata.id": f"{M}/Attributes", "Id": "iDRACAttributes", "Name": "iDRAC Attributes",
+                        "Attributes": {"IPv4.1.Address": (dev.mgmt_ip or "").split("/")[0],
+                                       "NIC.1.DNSRacName": f"idrac-{dev.name}", "Users.2.UserName": dev.username,
+                                       "Users.2.Privilege": 511, "ServerOS.1.HostName": dev.name}}
+
         @app.get("/redfish/v1/Chassis", dependencies=a)
         async def chassis_coll():
-            return coll("/redfish/v1/Chassis", ["1"], "Chassis Collection")
+            return coll("/redfish/v1/Chassis", [dev.bmc_info["chassis"]], "Chassis Collection")
 
-        @app.get("/redfish/v1/Chassis/1", dependencies=a)
+        @app.get(C, dependencies=a)
         async def chassis():
-            return {"@odata.id": "/redfish/v1/Chassis/1", "Id": "1", "Name": "Chassis", "ChassisType": "RackMount",
-                    "SerialNumber": dev.serial, "PowerState": dev.power_state}
+            return {"@odata.id": C, "Id": dev.bmc_info["chassis"], "Name": "Chassis", "ChassisType": "RackMount",
+                    "SerialNumber": dev.serial_number(), "PowerState": dev.power_state}
 
         # in-band agent
         @app.get("/agent/v1/gpus")
@@ -678,8 +920,9 @@ class GpuNode(EndpointDevice):
 
     def summary(self) -> dict[str, Any]:
         s = super().summary()
-        s.update(bmc_firmware=self.spec.get("bmc_firmware", "1.02.10"), power_state=self.power_state,
-                 os=self.os["image"], os_state=self.os_state(),
+        s.update(bmc=self.bmc, bmc_label=self.bmc_info["label"], bmc_firmware=self.bmc_firmware,
+                 credentials={"username": self.username, "password": self.password} if self.auth_enabled else None,
+                 power_state=self.power_state, os=self.os["image"], os_state=self.os_state(),
                  gpus=len(self.gpus), gpu_model=self.gpu_model, gpu_name=self.gpu_info["name"],
                  gpu_memory_mib=self.gpus[0]["memory_total_mib"] if self.gpus else 0,
                  cpu_model=self.cpu_model, cpu_sockets=self.cpu_sockets, cpu_cores=self.cpu_cores,

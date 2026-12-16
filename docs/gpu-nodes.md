@@ -68,8 +68,21 @@ topology (see [Writing topologies](topologies.md#gpu_node)).
 
 ## Redfish (BMC)
 
-Default login `root` / `0penBmc`, with HTTP basic auth or a session token
-(`POST /redfish/v1/SessionService/Sessions`, then send the `X-Auth-Token` header).
+Each GPU node has a BMC of one of two types, chosen per node with `bmc` in the topology or
+*BMC type* in the UI inspector:
+
+| `bmc` | Redfish layout | Factory login | Firmware |
+|---|---|---|---|
+| `openbmc` (default) | `Systems/1`, `Managers/1`, `Chassis/1`, `VirtualMedia/Cd` | `root` / `0penBmc` | `1.02.10` |
+| `idrac` | Dell iDRAC9: `Systems/System.Embedded.1`, `Managers/iDRAC.Embedded.1`, `VirtualMedia/CD`, plus Dell OEM data, BIOS settings and the job queue | `root` / `calvin` | `7.10.70.00` |
+
+`auth: {username, password}` replaces the factory login. The login in use is shown in the UI:
+in the inspector (*BMC login*, and on the *Live* tab) and in the *Login* column of the Devices page.
+Log in with HTTP basic auth or a session token (`POST /redfish/v1/SessionService/Sessions`, then
+send the `X-Auth-Token` header; `DELETE` the session to log out).
+
+The resources below use the `openbmc` paths; on an `idrac` node, replace `Systems/1` with
+`Systems/System.Embedded.1`, `Managers/1` with `Managers/iDRAC.Embedded.1` and `Cd` with `CD`.
 
 | Resource | |
 |---|---|
@@ -81,6 +94,42 @@ Default login `root` / `0penBmc`, with HTTP basic auth or a session token
 | `GET /redfish/v1/Managers/1`, `.../VirtualMedia/Cd` | BMC and virtual media |
 | `POST .../VirtualMedia/Cd/Actions/VirtualMedia.InsertMedia` / `EjectMedia` | `{"Image": "http://.../ubuntu-24.04.iso"}` |
 | `GET /redfish/v1/Chassis/1` | chassis |
+| `POST /redfish/v1/Managers/1/Actions/Manager.Reset` | reboots the BMC (ends every session) |
+| `GET /redfish/v1/Managers/1/LogServices/SEL/Entries` | system event log: power, boot override, media, logins, jobs (`Sel` on iDRAC); `.../Actions/LogService.ClearLog` clears it |
+
+### Dell iDRAC extras
+
+On an `idrac` node:
+- `Systems/System.Embedded.1` reports `Manufacturer: Dell Inc.`, a PowerEdge model and a
+  7-character service tag as `SerialNumber` and in `Oem.Dell.DellSystem.ChassisServiceTag`.
+- **BIOS:** `GET .../Bios` has the current attributes (`BootMode`, `SysProfile`, `LogicalProc`,
+  `ProcVirtualization`, `SriovGlobalEnable`, `PxeDev1EnDis`). `PATCH .../Bios/Settings` stages
+  changes; unknown attributes or values fail with Dell's `SYS413` / `SYS426` messages.
+- **Jobs:** staged BIOS changes apply through a configuration job, as on iDRAC. Either send
+  `"@Redfish.SettingsApplyTime": {"ApplyTime": "OnReset"}` with the PATCH (the `Location` header
+  names the job), or `POST /redfish/v1/Managers/iDRAC.Embedded.1/Jobs` with
+  `{"TargetSettingsURI": "/redfish/v1/Systems/System.Embedded.1/Bios/Settings"}`. The job stays
+  `Scheduled` until the next power-on or restart, then becomes `Completed` and the values move to
+  the current BIOS. `ApplyTime: Immediate` restarts the node at once.
+- `GET /redfish/v1/Managers/iDRAC.Embedded.1/Attributes` has a few iDRAC attributes (IP, DNS name,
+  user).
+
+```bash
+BMC="-u root:calvin http://127.0.0.1:9202/redfish/v1"
+curl -X PATCH $BMC/Systems/System.Embedded.1/Bios/Settings -H 'content-type: application/json' \
+     -d '{"Attributes": {"SriovGlobalEnable": "Enabled"}, "@Redfish.SettingsApplyTime": {"ApplyTime": "OnReset"}}'
+curl -X POST $BMC/Systems/System.Embedded.1/Actions/ComputerSystem.Reset -H 'content-type: application/json' \
+     -d '{"ResetType": "ForceRestart"}'      # the job runs during this boot
+```
+
+### BMC web console
+
+Every GPU node serves a BMC web console at its own port (`http://127.0.0.1:9201/`) and under the
+control port (`http://127.0.0.1:8080/devices/gpu01/`). Log in with the BMC login. It shows the
+system summary and inventory (CPUs, GPUs, NICs with link state), and has power control, boot
+override, virtual media and the event log; on `idrac` nodes also the BIOS settings and the job
+queue. Everything it does goes through the same Redfish API, so the console and your automation
+always agree. The UI links to it from the inspector's *Live* tab and the Devices page.
 
 ### Provisioning
 

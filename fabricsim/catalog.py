@@ -111,6 +111,15 @@ def nic_profile(name: str) -> list[dict[str, Any]]:
 
 OS_IMAGES = ["ubuntu-22.04", "ubuntu-24.04", "rocky-9.4", "dgx-os-6.2"]
 BMC_FIRMWARE = ["1.02.10", "1.03.05", "2.01.00"]
+# BMC types a GPU node can have: Redfish resource IDs, factory login and firmware versions.
+BMC_TYPES: dict[str, dict[str, Any]] = {
+    "openbmc": {"label": "OpenBMC", "username": "root", "password": "0penBmc", "firmware": BMC_FIRMWARE,
+                "system": "1", "manager": "1", "chassis": "1", "media": "Cd", "sel": "SEL"},
+    "idrac": {"label": "Dell iDRAC9", "username": "root", "password": "calvin",
+              "firmware": ["7.10.70.00", "7.10.50.00", "6.10.80.00"],
+              "system": "System.Embedded.1", "manager": "iDRAC.Embedded.1", "chassis": "System.Embedded.1",
+              "media": "CD", "sel": "Sel"},
+}
 
 
 def catalog() -> dict[str, Any]:
@@ -140,8 +149,10 @@ def catalog() -> dict[str, Any]:
                 "nic_profiles": NIC_PROFILES,
                 "os_images": OS_IMAGES,
                 "bmc_firmware": BMC_FIRMWARE,
+                "bmc_types": {k: {kk: v[kk] for kk in ("label", "username", "password", "firmware")}
+                              for k, v in BMC_TYPES.items()},
                 "defaults": {"gpus": 8, "gpu_model": "H100", "os": "ubuntu-22.04", "power": "on",
-                             "nics": [dict(FRONTEND)], "bmc_firmware": "1.02.10"},
+                             "nics": [dict(FRONTEND)], "bmc": "openbmc", "bmc_firmware": "1.02.10"},
             },
             "host": {
                 "label": "Host / external endpoint",

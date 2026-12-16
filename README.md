@@ -343,7 +343,10 @@ Configuration is exchanged as set commands, curly-brace text (with Junos `replac
 JSON. Junos *XML* configuration (`<configuration>` elements, the PyEZ default for
 `get_config()`) is not supported. Use `options={"format": "set"}` or `"text"` instead.
 
-### GPU node: Redfish BMC + host agent (`root` / `0penBmc`)
+### GPU node: Redfish BMC + host agent (`root` / `0penBmc`, or `root` / `calvin` with `bmc: idrac`)
+* **BMC type per node:** `bmc: openbmc` (default) or `bmc: idrac` for the Dell iDRAC9 layout
+  (`Systems/System.Embedded.1`, `Managers/iDRAC.Embedded.1`, Dell OEM data, BIOS settings applied
+  through iDRAC-style jobs). Every node also serves a **BMC web console** at `/` on its port.
 * **Redfish:** ServiceRoot, Systems/1 (power, `Boot` override PATCH, `ComputerSystem.Reset`),
   Processors (CPUs and GPUs as `ProcessorType: GPU`), EthernetInterfaces (MAC, link state),
   Managers/1/VirtualMedia/Cd (Insert/EjectMedia), Chassis, and SessionService (`X-Auth-Token`).

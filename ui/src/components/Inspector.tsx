@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
-import { Activity, Cable, Copy, SquareTerminal, Trash2, X } from 'lucide-react'
-import type { Catalog, DeviceSpec, DeviceStatus, LinkStatus, NicRole, NicSpec, TopologySpec } from '../types'
+import { Activity, Cable, Copy, ExternalLink, SquareTerminal, Trash2, X } from 'lucide-react'
+import type { BmcType, Catalog, DeviceSpec, DeviceStatus, LinkStatus, NicRole, NicSpec, TopologySpec } from '../types'
 import { DeviceIcon } from './DeviceNode'
 import { freePorts, interfacesFor, linkEnds, nicSpeedGbps, splitEnd, TYPE_LABEL } from '../topology'
 
@@ -80,6 +80,8 @@ export function DeviceInspector(p: DeviceProps) {
   const [tab, setTab] = useState<InspTab>('settings')
   const set = (patch: Partial<DeviceSpec>) => onChange({ ...d, ...patch })
   const cat = catalog?.types
+  // factory BMC login of a GPU node (shown even before the topology is applied)
+  const factory = d.type === 'gpu_node' ? cat?.gpu_node.bmc_types[d.bmc ?? 'openbmc'] : undefined
   const commitName = () => {
     const n = nameDraft.trim()
     if (n && n !== d.name && /^[A-Za-z0-9_.-]+$/.test(n) && !draft.devices.some((x) => x.name === n)) p.onRename(n)
@@ -202,10 +204,19 @@ export function DeviceInspector(p: DeviceProps) {
       {d.type === 'gpu_node' && cat && (() => {
         const g = cat.gpu_node
         const info = g.gpu_models[d.gpu_model ?? 'H100']
+        const bmc: BmcType = d.bmc ?? 'openbmc'
+        const bmcInfo = g.bmc_types[bmc] ?? g.bmc_types.openbmc
+        const pickBmc = (b: BmcType) => {
+          // firmware versions differ per BMC type; an iDRAC sits in a Dell PowerEdge
+          const model = b === 'idrac' && !String(d.model ?? info?.server ?? '').startsWith('PowerEdge') ? 'PowerEdge XE9680' : d.model
+          set({ bmc: b === 'openbmc' ? undefined : b, bmc_firmware: undefined, model })
+        }
         const pickModel = (m: string) => {
           const i = g.gpu_models[m]
           // switching GPU model resets platform defaults (count, server, CPU) to the catalog values
-          set({ gpu_model: m, gpus: i?.per_node ?? d.gpus, model: i?.server ?? d.model,
+          const server = i?.server ?? d.model
+          set({ gpu_model: m, gpus: i?.per_node ?? d.gpus,
+                model: bmc === 'idrac' && !String(server ?? '').startsWith('PowerEdge') ? 'PowerEdge XE9680' : server,
                 cpu_model: undefined, cpu_sockets: undefined, cpu_cores: undefined })
         }
         return (
@@ -253,13 +264,21 @@ export function DeviceInspector(p: DeviceProps) {
               <Field label="OS image">
                 <Select value={d.os ?? 'ubuntu-22.04'} options={g.os_images} onChange={(v) => set({ os: v })} />
               </Field>
-              <Field label="BMC firmware">
-                <Select value={d.bmc_firmware ?? '1.02.10'} options={g.bmc_firmware} onChange={(v) => set({ bmc_firmware: v })} />
+              <Field label="Initial power">
+                <Select value={d.power ?? 'on'} options={['on', 'off']} onChange={(v) => set({ power: v })} />
               </Field>
             </div>
-            <Field label="Initial power">
-              <Select value={d.power ?? 'on'} options={['on', 'off']} onChange={(v) => set({ power: v })} />
-            </Field>
+            <div className="row2">
+              <Field label="BMC type" hint="Redfish layout, factory login and web console">
+                <select value={bmc} onChange={(e) => pickBmc(e.target.value as BmcType)}>
+                  {Object.entries(g.bmc_types).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+                </select>
+              </Field>
+              <Field label="BMC firmware">
+                <Select value={d.bmc_firmware ?? bmcInfo.firmware[0]} options={bmcInfo.firmware}
+                        onChange={(v) => set({ bmc_firmware: v })} />
+              </Field>
+            </div>
             <NicEditor device={d} catalog={catalog!} onChange={(nics) => set({ nics, nic_profile: undefined })} />
           </section>
         )
@@ -289,17 +308,23 @@ export function DeviceInspector(p: DeviceProps) {
       )}
 
       <section>
-        <h3>Credentials</h3>
+        <h3>{d.type === 'gpu_node' ? 'BMC login' : 'Credentials'}</h3>
         <div className="row2">
           <Field label="Username">
-            <Text value={d.auth?.username} placeholder={live?.credentials?.username ?? 'default'}
+            <Text value={d.auth?.username} placeholder={live?.credentials?.username ?? factory?.username ?? 'default'}
                   onChange={(v) => set({ auth: { ...d.auth, username: v || undefined } })} />
           </Field>
           <Field label="Password">
-            <Text value={d.auth?.password} placeholder={live?.credentials?.password ?? 'default'}
+            <Text value={d.auth?.password} placeholder={live?.credentials?.password ?? factory?.password ?? 'default'}
                   onChange={(v) => set({ auth: { ...d.auth, password: v || undefined } })} />
           </Field>
         </div>
+        {d.type === 'gpu_node' && factory && (
+          <p className="field-hint">
+            {d.auth?.username || d.auth?.password ? 'Factory login' : 'Login'} for {factory.label}:{' '}
+            <code>{factory.username}</code> / <code>{factory.password}</code>. Leave empty to keep it.
+          </p>
+        )}
       </section>
 
       </>)}
@@ -365,9 +390,21 @@ export function DeviceInspector(p: DeviceProps) {
             </dd>
             {live.credentials && (
               <>
-                <dt>Login</dt>
+                <dt>{live.type === 'gpu_node' ? 'BMC login' : 'Login'}</dt>
                 <dd>
                   <code>{live.credentials.username}</code> / <code>{live.credentials.password}</code>
+                  {live.bmc_label && <span className="muted"> · {live.bmc_label}</span>}
+                </dd>
+              </>
+            )}
+            {live.type === 'gpu_node' && (
+              <>
+                <dt>BMC console</dt>
+                <dd>
+                  <a href={live.listening_port ? `http://${host}:${live.listening_port}/` : `/devices/${d.name}/`}
+                     target="_blank" rel="noreferrer">
+                    {live.listening_port ? `http://${host}:${live.listening_port}/` : `/devices/${d.name}/`} <ExternalLink size={12} />
+                  </a>
                 </dd>
               </>
             )}
