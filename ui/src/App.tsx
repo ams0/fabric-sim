@@ -18,7 +18,7 @@ const DocsView = lazy(() => import('./components/DocsView').then((m) => ({ defau
 const TerminalDock = lazy(() => import('./components/Terminal').then((m) => ({ default: m.TerminalDock })))
 import {
   BookOpen, Braces, CircleCheck, Compass, GitFork, CircleDot, Cpu, Download, Globe, LayoutGrid, Network, Redo2, Rocket, RotateCcw, Route, Server,
-  LibraryBig, Shield, Sparkles, Tags, TriangleAlert, Undo2, Upload, Waypoints,
+  LibraryBig, Palette, Shield, Sparkles, Tags, TriangleAlert, Undo2, Upload, Waypoints,
 } from 'lucide-react'
 import { autoLayout, invalidLinks, linkEnds, needsLayout, newDevice, nicName, removeDevices, renameDevice, splitEnd } from './topology'
 
@@ -66,6 +66,7 @@ export default function App() {
   }, [])
   const [showGen, setShowGen] = useState(false)
   const [showPortLabels, setShowPortLabels] = useState(false)
+  const [showRoles, setShowRoles] = useState(true) // colour cables and ports by NIC role
   const [preserve, setPreserve] = useState(true)
   const [showExamples, setShowExamples] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -382,7 +383,7 @@ export default function App() {
               <ReactFlowProvider>
                 <TopologyCanvas
                   draft={draft} status={status} liveMatches={liveMatches} catalog={catalog} selection={selection}
-                  showPortLabels={showPortLabels} invalid={invalid} onSelect={setSelection} onChange={setDraft} onError={onError}
+                  showPortLabels={showPortLabels} showRoles={showRoles} invalid={invalid} onSelect={setSelection} onChange={setDraft} onError={onError}
                   fitKey={fitKey} onOpenTerminal={openTerminal} dark={theme.resolved === 'dark'}
                 />
               </ReactFlowProvider>
@@ -407,6 +408,8 @@ export default function App() {
                   <button className="tb-btn" data-tip="Redo (Ctrl+Shift+Z)" onClick={redo} disabled={!future.length}><Redo2 size={17} /></button>
                   <button className={`tb-btn ${showPortLabels ? 'on' : ''}`} data-tip="Port labels" aria-pressed={showPortLabels}
                           onClick={() => setShowPortLabels((v) => !v)}><Tags size={17} /></button>
+                  <button className={`tb-btn ${showRoles ? 'on' : ''}`} data-tip="Colour by NIC role (frontend, backend, storage)"
+                          aria-pressed={showRoles} onClick={() => setShowRoles((v) => !v)}><Palette size={17} /></button>
                 </div>
                 <div className="tb-group">
                   <button className="tb-btn" data-tip="Import YAML" onClick={() => fileRef.current?.click()}><Upload size={17} /></button>
@@ -429,7 +432,14 @@ export default function App() {
                 </div>
               )}
               <div className="legend">
-                <span><i className="lg up" />up</span>
+                {showRoles ? (<>
+                  <span><i className="lg r-frontend" />frontend</span>
+                  <span><i className="lg r-backend" />backend</span>
+                  <span><i className="lg r-storage" />storage</span>
+                  <span><i className="lg r-management" />mgmt</span>
+                  <span><i className="lg r-fabric" />fabric</span>
+                  <span className="lg-sep" />
+                </>) : <span><i className="lg up" />up</span>}
                 <span><i className="lg oper-down" />oper down</span>
                 <span><i className="lg down" />unplugged</span>
                 <span><i className="lg lag" />LAG</span>

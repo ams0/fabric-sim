@@ -94,11 +94,28 @@ pushed:
 
 If a SKU change removes ports, configuration on those ports is dropped.
 
+### Ports and NIC roles
+
+- **Switch and firewall ports:** every switch shows its faceplate, two rows like the real box
+  (`Ethernet0` top left, `Ethernet4` below it, the uplinks at the right end). A free port is
+  hollow, a cabled port is filled. Hover a port for its name and what is at the other end; click
+  it to select its cable.
+- **GPU nodes:** one square per NIC, in the colour of the NIC's role, filled when cabled. Chips
+  above count them per role: `FE 1/1 · BE 8/8 · ST 0/2` means one frontend NIC, eight backend
+  NICs and two storage NICs, of which none is cabled (live: how many are up).
+- **Cables:** coloured by what they carry, the role of the GPU NIC at one end: frontend, backend,
+  storage or management. Switch, firewall and host links are *fabric*. Cables leave from the
+  port they are plugged into.
+- *Colour by NIC role* in the toolbar switches back to the plain state colours.
+- Drag from a free port to another device to cable that exact port; the other end takes the
+  next free interface (or the port you drop on).
+
 ### Live state on the canvas
 
 - **Devices:** a green dot when running (a GPU node can be powered off), plus the number of
   ports up.
-- **Cables:** coloured by state: up, oper down (admin shut), unplugged.
+- **Cables and ports:** live state goes on top of the role colour: red when oper down (admin
+  shut), dashed when unplugged. Cables of a topology that isn't applied yet are faded (*draft*).
 - **LAG members:** drawn thicker when bundled, and amber when standby (for example a bond
   cabled to two switches without MCLAG).
 

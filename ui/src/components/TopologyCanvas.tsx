@@ -11,9 +11,9 @@ import {
   type EdgeChange,
   type NodeChange,
 } from '@xyflow/react'
-import { DeviceNode, type DeviceNodeType } from './DeviceNode'
+import { DeviceNode, type DeviceNodeType, type PortView } from './DeviceNode'
 import type { Catalog, Selection, SimStatus, TopologySpec } from '../types'
-import { linkEnds, pickPort, removeDevices, splitEnd } from '../topology'
+import { interfacesFor, linkEnds, nicRoles, pickPort, removeDevices, splitEnd, usedPorts, type LinkRole } from '../topology'
 
 const nodeTypes = { device: DeviceNode }
 
@@ -24,6 +24,7 @@ interface Props {
   catalog: Catalog | null
   selection: Selection
   showPortLabels: boolean
+  showRoles: boolean
   invalid: Set<number>
   onSelect: (s: Selection) => void
   onChange: (spec: TopologySpec) => void
@@ -36,7 +37,7 @@ interface Props {
 const pairKey = (a: string, b: string) => [a, b].sort().join('|')
 
 export function TopologyCanvas(p: Props) {
-  const { draft, status, liveMatches, catalog, selection, showPortLabels, invalid, onSelect, onChange, onError } = p
+  const { draft, status, liveMatches, catalog, selection, showPortLabels, showRoles, invalid, onSelect, onChange, onError } = p
   const [nodes, setNodes, onNodesChangeBase] = useNodesState<DeviceNodeType>([])
   const { fitView } = useReactFlow()
   useEffect(() => {
@@ -58,6 +59,50 @@ export function TopologyCanvas(p: Props) {
     return c
   }, [draft.links])
 
+  // What each cable carries: the role of the GPU NIC at either end, else "fabric".
+  const linkRoles = useMemo(() => {
+    const roles = new Map(draft.devices.map((d) => [d.name, nicRoles(d, catalog)]))
+    return draft.links.map((l): LinkRole => {
+      for (const e of linkEnds(l)) {
+        const [dev, port] = splitEnd(e)
+        const r = roles.get(dev)?.get(port)
+        if (r) return r
+      }
+      return 'fabric'
+    })
+  }, [draft.devices, draft.links, catalog])
+
+  // Faceplate of every device: its interfaces, the cable on each, and live state.
+  const portsByDevice = useMemo(() => {
+    const cableAt = new Map<string, { peer: string; link: number }>()
+    draft.links.forEach((l, i) => {
+      const [a, b] = linkEnds(l)
+      cableAt.set(a, { peer: b, link: i })
+      cableAt.set(b, { peer: a, link: i })
+    })
+    const out = new Map<string, PortView[]>()
+    for (const d of draft.devices) {
+      const roles = nicRoles(d, catalog)
+      const live = liveMatches ? statusByName.get(d.name) : undefined
+      out.set(d.name, interfacesFor(d, catalog).map((name) => {
+        const c = cableAt.get(`${d.name}:${name}`)
+        const v: PortView = { name, nicRole: roles.get(name) }
+        if (c) {
+          v.peer = c.peer
+          v.link = c.link
+          v.role = linkRoles[c.link]
+          if (live) {
+            const ls = linkState.get(pairKey(`${d.name}:${name}`, c.peer))
+            const ifs = live.interfaces.find((x) => x.name === name)
+            v.state = ls && !ls.up ? 'down' : ifs && !ifs.oper_up ? 'oper-down' : 'up'
+          }
+        }
+        return v
+      }))
+    }
+    return out
+  }, [draft.devices, draft.links, catalog, liveMatches, statusByName, linkState, linkRoles])
+
   // Sync spec -> react-flow nodes, keeping measured sizes.
   useEffect(() => {
     setNodes((prev) => {
@@ -75,13 +120,20 @@ export function TopologyCanvas(p: Props) {
             status: liveMatches ? statusByName.get(d.name) : undefined,
             dirty: !liveMatches,
             linkCount: linkCount.get(d.name) ?? 0,
+            ports: portsByDevice.get(d.name) ?? [],
+            showRoles,
+            onPort: (link: number) => onSelect({ kind: 'link', index: link }),
           },
         }
       })
     })
-  }, [draft.devices, selection, statusByName, liveMatches, linkCount, setNodes])
+  }, [draft.devices, selection, statusByName, liveMatches, linkCount, portsByDevice, showRoles, onSelect, setNodes])
 
   const posOf = useMemo(() => new Map(draft.devices.map((d) => [d.name, d.ui ?? { x: 0, y: 0 }])), [draft.devices])
+  // a cable leaves from its port's handle when the device draws a faceplate (not hosts, not unknown ports)
+  const onFaceplate = useCallback((dev: string, port: string) =>
+    !!portsByDevice.get(dev)?.some((x) => x.name === port) && draft.devices.find((d) => d.name === dev)?.type !== 'host',
+  [portsByDevice, draft.devices])
 
   const edges: Edge[] = useMemo(
     () =>
@@ -94,13 +146,18 @@ export function TopologyCanvas(p: Props) {
         const sameTier = Math.abs(pA.y - pB.y) < 80
         const aAbove = pA.y <= pB.y
         const aLeft = pA.x <= pB.x
-        const [sh, th] = sameTier ? (aLeft ? ['r', 'l'] : ['l', 'r']) : aAbove ? ['b', 't'] : ['t', 'b']
+        const [sideA, sideB] = sameTier ? (aLeft ? ['r', 'l'] : ['l', 'r']) : aAbove ? ['b', 't'] : ['t', 'b']
+        const handle = (dev: string, port: string, side: string) =>
+          !sameTier && onFaceplate(dev, port) ? `p:${port}:${side}` : side
+        const sh = handle(da, pa, sideA)
+        const th = handle(db, pb, sideB)
         const live = liveMatches ? linkState.get(pairKey(a, b)) : undefined
         const sa = live && statusByName.get(da)?.interfaces.find((x) => x.name === pa)
         const sb = live && statusByName.get(db)?.interfaces.find((x) => x.name === pb)
         const lagSt = (sa && sa.lag?.state) || (sb && sb.lag?.state)
         const lagOther = sa && sb && sa.lag && sb.lag ? [sa.lag.state, sb.lag.state] : [lagSt]
-        let cls = 'cable'
+        let cls = showRoles ? `cable r-${linkRoles[i]}` : 'cable'
+        if (!live) cls += ' draft'
         if (invalid.has(i)) cls += ' invalid'
         else if (live && !live.up) cls += ' down'
         else if (sa && !sa.oper_up) cls += ' oper-down'
@@ -125,7 +182,7 @@ export function TopologyCanvas(p: Props) {
           data: { index: i },
         }
       }),
-    [draft.links, posOf, liveMatches, linkState, statusByName, invalid, selection, showPortLabels],
+    [draft.links, posOf, liveMatches, linkState, statusByName, invalid, selection, showPortLabels, showRoles, linkRoles, onFaceplate],
   )
 
   const onNodesChange = useCallback(
@@ -168,8 +225,13 @@ export function TopologyCanvas(p: Props) {
       const a = draft.devices.find((d) => d.name === c.source)
       const b = draft.devices.find((d) => d.name === c.target)
       if (!a || !b) return
-      const pa = pickPort(draft, a, b, catalog)
-      const pb = pickPort(draft, b, a, catalog)
+      // dragged from a port square: use that port if it is free, else the next free one
+      const fromHandle = (dev: typeof a, h: string | null | undefined) => {
+        const port = h?.startsWith('p:') ? h.slice(2, h.lastIndexOf(':')) : null
+        return port && !usedPorts(draft, dev.name).has(port) && interfacesFor(dev, catalog).includes(port) ? port : null
+      }
+      const pa = fromHandle(a, c.sourceHandle) ?? pickPort(draft, a, b, catalog)
+      const pb = fromHandle(b, c.targetHandle) ?? pickPort(draft, b, a, catalog)
       if (!pa || !pb) {
         onError(`No free interface on ${!pa ? a.name : b.name}`)
         return

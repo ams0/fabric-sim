@@ -1,5 +1,5 @@
 // Pure helpers for editing a topology spec.
-import type { Catalog, DeviceSpec, DeviceType, LinkSpec, LinkTuple, NicSpec, TopologySpec } from './types'
+import type { Catalog, DeviceSpec, DeviceType, LinkSpec, LinkTuple, NicRole, NicSpec, TopologySpec } from './types'
 
 export const TYPE_LABEL: Record<DeviceType, string> = {
   sonic: 'SONiC switch',
@@ -19,6 +19,18 @@ export function splitEnd(end: string): [string, string] {
 
 export function nicName(n: string | { name: string }): string {
   return typeof n === 'string' ? n : n.name
+}
+
+/** What a cable carries: the role of the GPU node NIC at one end, or "fabric" (switch, firewall, host links). */
+export type LinkRole = NicRole | 'fabric'
+export const LINK_ROLES: LinkRole[] = ['frontend', 'backend', 'storage', 'management', 'fabric']
+export const ROLE_SHORT: Record<LinkRole, string> = { frontend: 'FE', backend: 'BE', storage: 'ST', management: 'MG', fabric: 'fabric' }
+
+/** NIC name -> role for a GPU node (NICs without a role are frontend, as in the simulator). */
+export function nicRoles(d: DeviceSpec, cat: Catalog | null): Map<string, NicRole> {
+  if (d.type !== 'gpu_node') return new Map()
+  const nics = d.nics?.length ? d.nics : d.nic_profile ? cat?.types.gpu_node.nic_profiles[d.nic_profile]?.nics ?? [] : ['eth0']
+  return new Map(nics.map((n) => (typeof n === 'string' ? [n, 'frontend'] : [n.name, n.role ?? 'frontend'])))
 }
 
 export function interfacesFor(d: DeviceSpec, cat: Catalog | null): string[] {
@@ -158,7 +170,7 @@ export function deviceSubtitle(d: DeviceSpec): string {
 }
 
 const NODE_W = 190
-const GPU_W = 150
+const GPU_W = 172
 
 /** Tiered leaf/spine layout: spines on top, leaves, servers below their leaf, firewalls/hosts to the right. */
 export function autoLayout(spec: TopologySpec): TopologySpec {

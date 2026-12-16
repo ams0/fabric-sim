@@ -35,6 +35,11 @@
   --tile-switch-fg: #FFFFFF;
   --canvas-dot: #E2E8F0;
   --edge-idle: #94A3B8;
+  --role-frontend: #2563EB;
+  --role-backend: #7C3AED;
+  --role-storage: #0D9488;
+  --role-management: #DB2777;
+  --role-fabric: #475569;
   --matrix-no: #F1F5F9;
   --matrix-no-text: #94A3B8;
   --row-hover: #F8FAFC;
@@ -112,6 +117,11 @@
   --tile-switch-fg: #EFF6FF;
   --canvas-dot: #1E293B;
   --edge-idle: #475569;
+  --role-frontend: #60A5FA;
+  --role-backend: #A78BFA;
+  --role-storage: #2DD4BF;
+  --role-management: #F472B6;
+  --role-fabric: #94A3B8;
   --matrix-no: #1E293B;
   --matrix-no-text: #475569;
   --row-hover: #131D31;
@@ -173,6 +183,11 @@
     --tile-switch-fg: #EFF6FF;
     --canvas-dot: #1E293B;
     --edge-idle: #475569;
+    --role-frontend: #60A5FA;
+    --role-backend: #A78BFA;
+    --role-storage: #2DD4BF;
+    --role-management: #F472B6;
+    --role-fabric: #94A3B8;
     --matrix-no: #1E293B;
     --matrix-no-text: #475569;
     --row-hover: #131D31;
@@ -391,6 +406,11 @@ select option { background: var(--surface); color: var(--text); }
 .lg.draft { border-top-color: var(--edge-idle); }
 .lg.lag { border-top-width: 4px; }
 .lg.lag-standby { border-top: 2px dashed var(--amber); }
+.lg.draft { opacity: .55; }
+.lg.r-frontend { border-top-color: var(--role-frontend); } .lg.r-backend { border-top-color: var(--role-backend); }
+.lg.r-storage { border-top-color: var(--role-storage); } .lg.r-management { border-top-color: var(--role-management); }
+.lg.r-fabric { border-top-color: var(--role-fabric); }
+.lg-sep { width: 1px; height: 12px; background: var(--border-strong); }
 .react-flow__controls { box-shadow: var(--shadow) !important; border-radius: var(--r) !important; overflow: hidden; border: 1px solid var(--border); }
 .react-flow__controls button { background: var(--surface) !important; border-bottom-color: var(--border) !important;
   width: 30px !important; height: 30px !important; color: var(--text) !important; fill: var(--text) !important; }
@@ -400,13 +420,14 @@ select option { background: var(--surface); color: var(--text); }
 
 /* nodes */
 .dnode {
-  position: relative; display: flex; gap: 10px; align-items: flex-start; padding: 11px 12px 13px; width: 200px;
+  position: relative; display: flex; flex-direction: column; gap: 8px; padding: 11px 12px 13px; width: 200px;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: var(--shadow-sm);
   overflow: hidden; color: var(--text);
 }
 .dnode:hover { box-shadow: var(--shadow); border-color: var(--border-strong); transform: translateY(-1px); }
 .dnode.selected { border-color: var(--accent-text); box-shadow: 0 0 0 4px var(--ring), var(--shadow); }
 .dnode.t-gpu_node { width: 170px; }
+.dnode-head { display: flex; gap: 10px; align-items: flex-start; min-width: 0; }
 .dnode-tile { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; flex: none;
   background: var(--accent-soft); color: var(--accent-soft-text); }
 .dnode.t-sonic .dnode-tile { background: var(--tile-switch-bg); color: var(--tile-switch-fg); }
@@ -423,6 +444,29 @@ select option { background: var(--surface); color: var(--text); }
 .dnode-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), var(--ok)); transition: width .4s var(--ease); }
 .dnode.s-off { opacity: .66; }
 .dnode .react-flow__handle { width: 10px; height: 10px; background: var(--surface); border: 2px solid var(--accent-text); opacity: 0; transition: opacity .12s; }
+.dnode .react-flow__handle.port-handle { width: 4px; height: 4px; border-width: 1px; }
+/* faceplate: switch/firewall ports and GPU NICs, coloured by what their cable carries */
+.faceplate { display: grid; gap: 2px; grid-auto-flow: column; }
+.faceplate.rows-1 { grid-template-rows: 9px; }
+.faceplate.rows-2 { grid-template-rows: repeat(2, 7px); }
+.port { border-radius: 2px; border: 1px solid var(--border-strong); background: transparent; min-width: 0;
+  transition: transform .12s var(--ease); }
+.port.cabled { background: var(--edge-idle); border-color: var(--edge-idle); cursor: pointer; }
+.port.cabled:hover { transform: scale(1.35); }
+.port.pr-frontend { border-color: var(--role-frontend); } .port.cabled.pr-frontend { background: var(--role-frontend); }
+.port.pr-backend { border-color: var(--role-backend); } .port.cabled.pr-backend { background: var(--role-backend); }
+.port.pr-storage { border-color: var(--role-storage); } .port.cabled.pr-storage { background: var(--role-storage); }
+.port.pr-management { border-color: var(--role-management); } .port.cabled.pr-management { background: var(--role-management); }
+.port.pr-fabric { border-color: var(--role-fabric); } .port.cabled.pr-fabric { background: var(--role-fabric); }
+/* live state beats role colour */
+.port.cabled.ps-oper-down { background: var(--error); border-color: var(--error); }
+.port.cabled.ps-down { background: transparent; border: 1px dashed var(--error); }
+.dnode-roles { display: flex; flex-wrap: wrap; gap: 4px; }
+.role-chip { font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 99px; background: var(--surface-2); color: var(--text-2); white-space: nowrap; }
+.role-chip.rc-frontend { background: color-mix(in srgb, var(--role-frontend) 14%, transparent); color: var(--role-frontend); }
+.role-chip.rc-backend { background: color-mix(in srgb, var(--role-backend) 14%, transparent); color: var(--role-backend); }
+.role-chip.rc-storage { background: color-mix(in srgb, var(--role-storage) 14%, transparent); color: var(--role-storage); }
+.role-chip.rc-management { background: color-mix(in srgb, var(--role-management) 14%, transparent); color: var(--role-management); }
 .dnode:hover .react-flow__handle, .react-flow__node.selected .react-flow__handle, .react-flow.connecting .react-flow__handle { opacity: 1; }
 
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; background: var(--border); }
@@ -435,6 +479,12 @@ select option { background: var(--surface); color: var(--text); }
 /* edges */
 .react-flow__edge.cable path.react-flow__edge-path { stroke: var(--edge-idle); stroke-width: 1.6; transition: stroke-width .12s; }
 .react-flow__edge.cable.up path.react-flow__edge-path { stroke: var(--accent-text); }
+.react-flow__edge.cable.r-frontend path.react-flow__edge-path { stroke: var(--role-frontend); }
+.react-flow__edge.cable.r-backend path.react-flow__edge-path { stroke: var(--role-backend); }
+.react-flow__edge.cable.r-storage path.react-flow__edge-path { stroke: var(--role-storage); }
+.react-flow__edge.cable.r-management path.react-flow__edge-path { stroke: var(--role-management); }
+.react-flow__edge.cable.r-fabric path.react-flow__edge-path { stroke: var(--role-fabric); }
+.react-flow__edge.cable.draft path.react-flow__edge-path { stroke-opacity: .55; }
 .react-flow__edge.cable.oper-down path.react-flow__edge-path { stroke: var(--error); }
 .react-flow__edge.cable.down path.react-flow__edge-path { stroke: var(--muted); stroke-dasharray: 6 4; }
 .react-flow__edge.cable.invalid path.react-flow__edge-path { stroke: var(--error); stroke-dasharray: 2 3; stroke-width: 2.4; }
