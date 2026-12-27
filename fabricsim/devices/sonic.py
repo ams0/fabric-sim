@@ -29,7 +29,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from .. import policy
-from . import openconfig
+from . import openconfig, sonic_checks
 from .errors import RestconfError
 from ..common import make_basic_auth
 from .base import Device
@@ -117,6 +117,13 @@ LISTS: dict[str, dict[str, Any]] = {
     "SAG_LIST": {"table": "SAG", "keys": ["ifname", "table_distinguisher"], "module": "sonic-sag"},
     "SAG_GLOBAL_LIST": {"table": "SAG_GLOBAL", "keys": ["table_distinguisher"], "module": "sonic-sag"},
 }
+LISTS.update({
+    "EVPN_ETHERNET_SEGMENT_LIST": {"table": "EVPN_ETHERNET_SEGMENT", "keys": ["name"], "module": "sonic-evpn-mh"},
+    "EVPN_MH_GLOBAL_LIST": {"table": "EVPN_MH_GLOBAL", "keys": ["name"], "module": "sonic-evpn-mh"},
+    "ATTACHED_HOST_LIST": {"table": "ATTACHED_HOST", "keys": ["ifname", "addr_family"], "module": "sonic-attached-host"},
+    "MGMT_PORT_LIST": {"table": "MGMT_PORT", "keys": ["name"], "module": "sonic-mgmt_port"},
+    "MGMT_INTERFACE_LIST": {"table": "MGMT_INTERFACE", "keys": ["name", "ip_prefix"], "module": "sonic-mgmt_interface"},
+})
 L3_TABLES = ("INTERFACE", "VLAN_INTERFACE", "PORTCHANNEL_INTERFACE", "LOOPBACK_INTERFACE", "VLAN_SUB_INTERFACE")
 AFI_SAFIS = {"ipv4_unicast", "ipv6_unicast", "l2vpn_evpn"}
 
@@ -266,6 +273,11 @@ class SonicSwitch(Device):
                 t["ports"] = [p for p in t["ports"]
                               if not p.startswith("Ethernet") or p.partition(".")[0] in fresh]
         self.config_db = db
+
+    def management_address(self) -> str | None:
+        """Address announced in LLDP: the configured one, else the topology's ``mgmt_ip``."""
+        rows = (k.partition("|")[2].partition("/")[0] for k in self.config_db.get("MGMT_INTERFACE", {}))
+        return next(rows, self.mgmt_ip)
 
     def interfaces(self) -> list[str]:
         return list(self.port_names)
@@ -424,6 +436,7 @@ class SonicSwitch(Device):
                         errs.append(f"STATIC_ROUTE {key}: invalid nexthop {nh}")
         errs += SonicSwitch._validate_gateways(db, port_tbl, pcs)
         errs += policy.validate(db)
+        errs += sonic_checks.validate(db, L3_TABLES)
         errs += SonicSwitch._validate_mclag(db, port_tbl, pcs)
         errs += SonicSwitch._validate_bgp(db, port_tbl, pcs)
         errs += SonicSwitch._validate_qos(db, port_tbl, pcs)
@@ -538,9 +551,9 @@ class SonicSwitch(Device):
                 errs.append(f"BGP_NEIGHBOR_AF {key}: afi_safi must be one of {sorted(AFI_SAFIS)}")
         for key in db.get("ROUTE_REDISTRIBUTE", {}):
             parts = key.split("|")
-            if len(parts) != 4 or parts[0] not in glob or parts[1] not in ("connected", "static") \
+            if len(parts) != 4 or parts[0] not in glob or parts[1] not in ("connected", "static", "attached-host") \
                     or parts[2] != "bgp" or parts[3] not in ("ipv4", "ipv6"):
-                errs.append(f"ROUTE_REDISTRIBUTE {key}: expected <vrf with BGP>|connected|static|bgp|ipv4")
+                errs.append(f"ROUTE_REDISTRIBUTE {key}: expected <vrf with BGP>|connected|static|attached-host|bgp|ipv4")
         return errs
 
     @staticmethod
@@ -880,6 +893,9 @@ class SonicSwitch(Device):
                                               "oper-status": "UP" if g["oper_up"] else "DOWN"}),
                         "openconfig-if-aggregate:aggregation": {"state": {
                             "member": list(g["members"]), "lag-type": "LACP" if g.get("lacp", True) else "STATIC"}}})
+        mgmt = str(self.config_db.get("MGMT_PORT", {}).get(sonic_checks.MGMT_PORT, {}).get("admin_status", "up")).upper()
+        out.append({"name": "Management0", "state": {"name": "Management0", "management": True, "admin-status": mgmt,
+                                                     "oper-status": mgmt}})
         for table in ("VLAN", "LOOPBACK_INTERFACE"):
             rows = self.config_db.get(table, {})
             for name in dict.fromkeys(k.split("|")[0] for k in rows):

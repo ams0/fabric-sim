@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from ...policy import is_number
+from ..sonic_checks import MGMT_PORT
 from .schema import (Box, Keys, Leaf, Lst, bad, bool_leaf, const_leaf, field_leaf, int_leaf, key_leaf, list_leaf,
                      row_keys, strip, to_bool, to_uint)
 
@@ -14,6 +15,7 @@ SUB_RE = re.compile(r"^(Ethernet|PortChannel)\d+\.\d+$")
 KINDS = (("Ethernet", "PORT", "INTERFACE", "ethernetCsmacd"),
          ("PortChannel", "PORTCHANNEL", "PORTCHANNEL_INTERFACE", "ieee8023adLag"),
          ("Vlan", "VLAN", "VLAN_INTERFACE", "l3ipvlan"),
+         (MGMT_PORT, "MGMT_PORT", "MGMT_INTERFACE", "ethernetCsmacd"),
          ("Loopback", "LOOPBACK_INTERFACE", "LOOPBACK_INTERFACE", "softwareLoopback"))
 
 
@@ -21,7 +23,16 @@ def _kind(name: str) -> tuple[str, str, str, str]:
     for kind in KINDS:
         if name.startswith(kind[0]):
             return kind
-    raise ValueError(f"unknown interface type {name!r} (use Ethernet, PortChannel, Vlan or Loopback)")
+    raise ValueError(f"unknown interface type {name!r} (use Ethernet, PortChannel, Vlan, Loopback or Management0)")
+
+
+def interface_key(name: str) -> str:
+    """OpenConfig interface name -> CONFIG_DB name: only the management port differs."""
+    return MGMT_PORT if strip(name) == "Management0" else strip(name)
+
+
+def interface_name(key: str) -> str:
+    return "Management0" if key == MGMT_PORT else key
 
 
 def l3_table(name: str) -> str:
@@ -30,6 +41,8 @@ def l3_table(name: str) -> str:
 
 
 def ensure_l3(db: dict, name: str) -> dict[str, Any]:
+    if name == MGMT_PORT:  # its table only holds addresses
+        return {}
     return db.setdefault(l3_table(name), {}).setdefault(name, {})
 
 
@@ -48,13 +61,17 @@ def _is(*kinds: str):
 
 def _interfaces(db: dict, k: Keys) -> list[tuple[str]]:
     loops = {key.split("|")[0]: None for key in db.get("LOOPBACK_INTERFACE", {})}
-    return [(n,) for t in ("PORT", "PORTCHANNEL", "VLAN") for n in db.get(t, {})] + [(n,) for n in loops]
+    return [(n,) for t in ("PORT", "PORTCHANNEL", "VLAN") for n in db.get(t, {})] + [(n,) for n in loops] \
+        + [(interface_name(MGMT_PORT),)]
 
 
 def _create_interface(db: dict, k: Keys) -> None:
     name = k["if"]
     prefix, table, _, _ = _kind(name)
     if name in db.get(table, {}):
+        return
+    if prefix == MGMT_PORT and name == prefix:
+        db.setdefault(table, {})[name] = {"admin_status": "up"}
         return
     if prefix == "Ethernet":
         raise ValueError(f"port {name} does not exist on this platform")
@@ -240,7 +257,7 @@ def _set_prefix_length(version: int):
         old = _address_row(db, k)
         fields = db[l3_table(name)].pop(old) if old else {}
         ensure_l3(db, name)
-        db[l3_table(name)][f"{name}|{ip.with_prefixlen}"] = fields
+        db.setdefault(l3_table(name), {})[f"{name}|{ip.with_prefixlen}"] = fields
     return put
 
 
@@ -385,7 +402,7 @@ ROUTED_VLAN = Box({
 
 INTERFACES = Box({"interface": Lst(("name",), ("if",), Box({
     "config": Box({
-        "name": key_leaf("if"),
+        "name": key_leaf("if", interface_name, interface_key),
         "type": const_leaf(lambda k: f"iana-if-type:{_kind(k['if'])[3]}", "l2vlan"),
         "mtu": _reset(_phys, "mtu", lambda v: str(to_uint(v)), int, 9100, "9100"),
         "description": field_leaf(_phys, "{if}", "description"),
@@ -395,6 +412,6 @@ INTERFACES = Box({"interface": Lst(("name",), ("if",), Box({
     "aggregation": AGGREGATION,
     "routed-vlan": ROUTED_VLAN,
     "subinterfaces": SUBINTERFACES,
-}), _interfaces, _create_interface, _delete_interface)})
+}), _interfaces, _create_interface, _delete_interface, norm=interface_key)})
 
 

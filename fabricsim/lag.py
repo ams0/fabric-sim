@@ -15,6 +15,9 @@ Computes, from configuration and cabling, what LACP would negotiate:
   entries (same domain id, mirrored source/peer IPs) and the peer link is up.
   PortChannels of the same name listed in ``MCLAG_INTERFACE`` on both peers then
   present a single LACP system, so a host bond spanning both switches bundles.
+
+* PortChannels on different switches with the same EVPN Ethernet segment (ESI) and
+  the same ``system_mac`` do the same without a peer link (EVPN multihoming).
 """
 
 from __future__ import annotations
@@ -50,6 +53,7 @@ class LagState:
 def compute(sim: "Simulator") -> LagState:
     from .devices.gpu import EndpointDevice
     from .devices.sonic import SonicSwitch
+    from .devices.sonic_checks import ethernet_segment
 
     out = LagState()
     switches = {n: d for n, d in sim.devices.items() if isinstance(d, SonicSwitch)}
@@ -91,8 +95,11 @@ def compute(sim: "Simulator") -> LagState:
                 mclag_peer[(name, did)] = peer_name
 
     def system_id(sw_name: str, pc: str) -> Any:
-        """LACP actor identity of a PortChannel (shared by MCLAG peers)."""
+        """LACP actor identity of a PortChannel (shared by MCLAG peers and by an Ethernet segment)."""
         sw = switches[sw_name]
+        segment = ethernet_segment(sw.config_db, pc)
+        if segment:
+            return ("esi", *segment)
         for key in sw.config_db.get("MCLAG_INTERFACE", {}):
             did, _, ifn = key.partition("|")
             if ifn == pc and (sw_name, did) in mclag_peer:
@@ -178,13 +185,15 @@ def compute(sim: "Simulator") -> LagState:
             out.port_state[(dev, m)] = {"group": group, **st}
         fwd = sum(1 for st in states.values() if st["state"] in ("bundled", "active"))
         min_links = int(cfg.get("min_links", 1) or 1) if kind == "portchannel" else 1
-        mclag = None
+        mclag = esi = None
         if dev in switches:
             sid = system_id(dev, group)
+            esi = sid[1] if sid[0] == "esi" else None
             mclag = sid[1] if sid[0] == "mclag" else None
         out.groups[(dev, group)] = {
             "kind": kind, "lacp": lacp, "oper_up": fwd >= min_links and fwd > 0,
             "members": {m: st["state"] for m, st in states.items()}, "mclag_domain": mclag,
+            "esi": esi,
             "mode": cfg.get("mode") if kind == "bond" else ("lacp" if lacp else "static"),
         }
     return out

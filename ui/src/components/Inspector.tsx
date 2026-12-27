@@ -437,7 +437,7 @@ export function DeviceInspector(p: DeviceProps) {
                 {live.lags.map((g) => (
                   <li key={g.name}>
                     <span className={`dot ${g.oper_up ? 'ok' : 'error'}`} /> <b>{g.name}</b>{' '}
-                    <span className="muted">{g.mode}{g.mclag_domain ? ` · MCLAG domain ${g.mclag_domain}` : ''}</span>
+                    <span className="muted">{g.mode}{g.mclag_domain ? ` · MCLAG domain ${g.mclag_domain}` : ''}{g.esi ? ` · ESI ${g.esi}` : ''}</span>
                     <div className="members">
                       {Object.entries(g.members).map(([m, st]) => (
                         <span key={m} className={`chip ${st}`}>{m}: {st}</span>

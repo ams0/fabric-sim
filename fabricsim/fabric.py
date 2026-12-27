@@ -30,6 +30,7 @@ Model (deliberately simplified, but driven only by real device config):
 
 from __future__ import annotations
 
+import dataclasses
 import ipaddress
 import zlib
 from dataclasses import dataclass, field
@@ -230,6 +231,7 @@ class FabricModel:
         for ep in (d for d in sim.devices.values() if isinstance(d, EndpointDevice)):
             for l3 in ep.l3_interfaces():
                 phys = l3["nic"]
+                legs = []  # every segment the host is attached to; a multihomed bond has one per switch
                 if l3.get("members"):  # bond: traffic leaves through a forwarding member
                     node, entry = ("isolated", ep.name, l3["nic"], l3["vlan"]), None
                     phys = l3["members"][0]
@@ -237,15 +239,17 @@ class FabricModel:
                         if self.lag.forwarding(ep.name, mem):
                             n2, e2 = self._attach(ep.name, mem, l3["vlan"])
                             if n2[0] != "isolated":
-                                node, entry, phys = n2, e2, mem
-                                break
+                                if not legs:
+                                    node, entry, phys = n2, e2, mem
+                                legs.append((n2, e2, mem))
                 else:
                     node, entry = self._attach(ep.name, l3["nic"], l3["vlan"])
+                    legs = [(node, entry, phys)]
                 nic_id = f"{ep.name}:{l3['nic']}" + (f".{l3['vlan']}" if l3["vlan"] else "")
                 self.ifs.append(L3If(
                     id=nic_id, device=ep.name, kind="endpoint", ip=l3["ip"], domain=self.uf.find(node),
                     entry_port=entry, gateway=l3["gateway"],
-                    meta={"nic": l3["nic"], "vlan": l3["vlan"], "node": node, "phys_nic": phys},
+                    meta={"nic": l3["nic"], "vlan": l3["vlan"], "node": node, "phys_nic": phys, "legs": legs},
                 ))
         if self.speakers:
             self.cp = routing_compute(self)
@@ -360,8 +364,21 @@ class FabricModel:
             return bool(self.lag.groups.get((dev, port), {}).get("oper_up"))
         return self.sim.peer(dev, port) is not None and self.sim.devices[dev].port_oper_up(port)
 
-    def in_domain(self, domain: Any, ip: Any, exclude: L3If | None = None) -> list[L3If]:
-        return [i for i in self.ifs if i.domain == domain and i.ip.ip == ip and i is not exclude]
+    def in_domain(self, domain: Any, ip: Any, exclude: L3If | None = None, near: str | None = None) -> list[L3If]:
+        """Interfaces with address ``ip`` in an L2 domain; ``near`` is the switch the traffic comes from."""
+        found = (self._reached_in(i, domain, near) for i in self.ifs if i.ip.ip == ip and i is not exclude)
+        return [i for i in found if i is not None]
+
+    def _reached_in(self, i: L3If, domain: Any, near: str | None) -> L3If | None:
+        """``i`` as seen from ``domain``. A bond to several switches is in the domain of each of them, and a
+        switch with its own link to the bond uses that one."""
+        legs = [leg for leg in i.meta.get("legs") or [] if self.uf.find(leg[0]) == domain]
+        if len(i.meta.get("legs") or []) < 2 or not legs:
+            return i if i.domain == domain else None
+        node, entry, phys = next((leg for leg in legs if leg[0][1] == near), legs[0])
+        if node == i.meta["node"]:
+            return i
+        return dataclasses.replace(i, domain=domain, entry_port=entry, meta={**i.meta, "node": node, "phys_nic": phys})
 
     def proxy_arp(self, domain: Any, ip: Any) -> list[L3If]:
         """SRX units answering ARP for ``ip`` via ``security nat proxy-arp``."""
@@ -585,13 +602,13 @@ class Fabric:
             if override is not None:
                 target, override = override, None
             else:
-                cands = m.in_domain(out_if.domain, next_ip, exclude=out_if)
+                here = out_if.entry_port[0] if out_if.entry_port else out_if.device
+                cands = m.in_domain(out_if.domain, next_ip, exclude=out_if, near=here)
                 if not cands:
                     cands = m.proxy_arp(out_if.domain, next_ip)
                 if not cands:
                     hint = m.nat_hint(next_ip)
                     return False, hops, f"{out_if.id}: {next_ip} not reachable at L2 (ARP failed){hint}", None, None
-                here = out_if.entry_port[0] if out_if.entry_port else out_if.device
                 cands.sort(key=lambda c: (c.meta.get("node") or (None, None))[1] != here)
                 target = cands[0]
             for sw_name, names, stage in m.acl_points(out_if, target):
@@ -666,7 +683,7 @@ class Fabric:
         _ecmp(hop, [o[0] for o in alive], label)
         return (hop, out, nh, None, pkt, None)
 
-    def _bgp_route(self, m: FabricModel, rin: L3If, pkt: "Pkt", depth: int):
+    def _bgp_route(self, m: FabricModel, rin: L3If, pkt: "Pkt", depth: int, route: Any = None):
         dev, vrf, dst = rin.device, rin.meta.get("vrf_name") or "default", pkt.dst
         if depth > 4:
             return f"{dev}: recursive route resolution too deep for {dst}"
@@ -675,18 +692,19 @@ class Fabric:
         for i in mine:
             if i.ip.ip == dst:
                 return ({"device": dev, "action": f"local address in VRF {vrf}"}, i, dst, i, pkt, None)
-        r = m.cp.lookup(dev, vrf, dst)
+        r = route or m.cp.lookup(dev, vrf, dst)
         if r is None:
             return f"{dev}: no route to {dst} in VRF {vrf} (routing table: connected, static, BGP)" + \
                 m.cp.filter_hint(vrf, dst)
         numbered = [i for i in mine if not i.meta.get("unnumbered")]
-        if r.proto == "C":
+        if r.proto in ("C", "H"):
             outs = [i for i in numbered if dst in i.ip.network]
             outs.sort(key=lambda i: not m.in_domain(i.domain, dst))
             return ({"device": dev, "action": f"route {dst} via connected {outs[0].id} (VRF {vrf})"},
                     outs[0], dst, None, pkt, None)
         proto = "BGP" if r.proto == "B" else "static"
         options: list[tuple[str, Any]] = []  # (label, resolution)
+        failed = ""
         for nh in r.nexthops:
             if nh.kind == "ip":
                 ip = ipaddress.ip_address(nh.ip)
@@ -696,7 +714,8 @@ class Fabric:
                     continue
                 inner = self._bgp_route(m, rin, Pkt(pkt.src, ip, pkt.proto, pkt.port), depth + 1)
                 if not isinstance(inner, str) and inner[3] is None:
-                    via = inner[0]["action"].split(" via ", 1)[-1].rsplit(" (VRF", 1)[0]
+                    first = inner[0][0] if isinstance(inner[0], list) else inner[0]
+                    via = first["action"].split(" via ", 1)[-1].rsplit(" (VRF", 1)[0]
                     options.append((f"{nh.label()} via {via}",
                                     ("l2", inner[1], inner[2], inner[5])))
             elif nh.kind == "iface":
@@ -705,6 +724,13 @@ class Fabric:
                                 and i.device != dev), None) if port_if else None
                 if port_if is not None and peer_if is not None:
                     options.append((nh.label(), ("l2", port_if, peer_if.ip.ip, peer_if)))
+            elif nh.kind == "vrf":  # leaked route: forward as the source VRF would
+                source = dataclasses.replace(rin, meta={**rin.meta, "vrf_name": nh.vrf})
+                inner = self._bgp_route(m, source, pkt, depth + 1, m.cp.rib.get((dev, nh.vrf), {}).get(str(r.prefix)))
+                if isinstance(inner, str):
+                    failed = inner
+                else:
+                    options.append((nh.label(), ("vrf", inner, None, None)))
             elif nh.kind == "vxlan":
                 lvni = m.sim.devices[dev].config_db.get("VRF", {}).get(vrf, {}).get("vni")
                 rvrf = next((v for v, f in m.sim.devices[nh.device].config_db.get("VRF", {}).items()
@@ -714,11 +740,15 @@ class Fabric:
                              and i.kind in ("svi", "routed", "loopback") and not i.meta.get("unnumbered")), None)
                 if rin2 is not None:
                     options.append((nh.label(), ("vxlan", rin2, None, None)))
+        if not options and failed:
+            return failed
         if not options:
             return f"{dev}: every next hop of {r.prefix} ({proto}) is unreachable"
         label, (kind, a, b, c) = options[pick(options, pkt)]
         hop = {"device": dev, "action": f"route {dst} via {proto} {r.prefix} next-hop {label} (VRF {vrf})"}
         _ecmp(hop, [o[0] for o in options], label)
+        if kind == "vrf":
+            return ([hop, *(a[0] if isinstance(a[0], list) else [a[0]])],) + a[1:]
         if kind == "vxlan":
             nxt = self._switch_route(m, a, pkt, depth + 1)
             if isinstance(nxt, str):

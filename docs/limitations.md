@@ -20,11 +20,13 @@ known gaps.
 ## Control plane
 
 - **BGP:** best path compares local preference, AS path length and MED only. The next hop is always
-  next-hop-self, and there is no route leaking between VRFs. There are no timers, BFD, graceful
+  next-hop-self. [Leaked routes](routing.md#route-leaking-between-vrfs) don't leak on to a third VRF. There are no timers, BFD, graceful
   restart or prefix limits. [Route maps](routing.md#routing-policy) support a subset of FRR's
   conditions and actions; other fields are refused.
-- **EVPN:** type-3 and type-5 routes only. There are no type-2 (MAC/IP) routes, no ESI
-  multihoming (use MCLAG), and no ARP suppression.
+- **EVPN:** type-3 and type-5 routes only. There are no type-1, type-2 (MAC/IP) or type-4
+  routes and no ARP suppression. [Multihoming](lag-mclag.md#evpn-multihoming) is worked out from matching
+  Ethernet segments: there is no DF election or split horizon, and a leaf that loses its uplinks keeps
+  its host links up.
 - **SRX:** no BGP or OSPF (static routes only), no chassis clustering or reth interfaces, no
   aggregated Ethernet (`ae`), no IPsec, and no screens or IDP. Policies match zones, addresses
   and applications; no users, schedulers or global policies. Logical and tenant systems: every
@@ -39,9 +41,9 @@ known gaps.
 - **NETCONF:** no Junos XML configuration (`<configuration>`); use set, text or JSON.
 - **gNMI:** insecure gRPC only (no TLS).
 - **SONiC OpenConfig:** interfaces, network instances, ACLs and routing policy are
-  [writable](openconfig.md); the other models are read-only. Not modelled, and refused: EVPN
-  multihoming, attached hosts, VRF route leaking (`import-network-instance`), interface-only next
-  hops, ACL source ports, proxy ARP and the management interface.
+  [writable](openconfig.md); the other models are read-only. Not modelled, and refused: interface-only
+  next hops, ACL source ports and proxy ARP. The `ATTACHED_HOST` CONFIG_DB table is the simulator's own
+  name, because the vendor's isn't public; use the OpenConfig path in portable code.
 - **Redfish:** the subset GPUaaS provisioning uses (power, boot override, virtual media,
   inventory, sessions); no firmware update, event service or telemetry.
 - **SSH:** password authentication only.

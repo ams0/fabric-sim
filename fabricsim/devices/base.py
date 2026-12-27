@@ -79,6 +79,9 @@ class Device:
         pdev, pport = peer
         return self.sim.devices[pdev].port_admin_up(pport)
 
+    def management_address(self) -> str | None:
+        return self.mgmt_ip
+
     def lldp_neighbor(self, port: str) -> dict[str, Any] | None:
         peer = self.sim.peer(self.name, port)
         if peer is None or not self.port_oper_up(port):
@@ -90,7 +93,7 @@ class Device:
             "chassis_id": d.chassis_mac,
             "port_id": pport,
             "port_mac": d.port_mac(pport),
-            "management_address": d.mgmt_ip,
+            "management_address": d.management_address(),
             "system_description": d.system_description(),
         }
 

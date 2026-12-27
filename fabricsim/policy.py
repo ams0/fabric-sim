@@ -26,7 +26,7 @@ from typing import Any
 DEFAULT_LOCAL_PREF = 100
 WELL_KNOWN_COMMUNITIES = {"no-export", "no-advertise", "local-as", "no-peer"}
 COMMUNITY_RE = re.compile(r"[0-9]{1,5}:[0-9]{1,5}")
-MATCH_PROTOCOLS = {"C": "connected", "S": "static", "B": "bgp"}
+MATCH_PROTOCOLS = {"C": "connected", "S": "static", "H": "attached-host", "B": "bgp"}
 STATEMENT_FIELDS = {
     "route_operation", "match_prefix_set", "match_community", "match_as_path", "match_protocol", "match_src_vrf",
     "match_local_pref", "match_med",
@@ -273,6 +273,8 @@ def _references(db: dict) -> list[tuple[str, Any]]:
            for d in ("route_map_in", "route_map_out")]
     out += [(f"ROUTE_REDISTRIBUTE {k}: route_map", f.get("route_map")) for k, f in db.get("ROUTE_REDISTRIBUTE", {}).items()]
     out += [(f"BGP_GLOBALS_AF {k}: advertise-ipv4-unicast-route-map", f.get("advertise-ipv4-unicast-route-map"))
+            for k, f in db.get("BGP_GLOBALS_AF", {}).items()]
+    out += [(f"BGP_GLOBALS_AF {k}: import_vrf_route_map", f.get("import_vrf_route_map"))
             for k, f in db.get("BGP_GLOBALS_AF", {}).items()]
     return out
 

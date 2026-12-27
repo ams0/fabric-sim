@@ -407,7 +407,8 @@ Sources and destinations can be `device`, `device:nic` or an IP address.
   and **suspended** when the far end doesn't run LACP. Static PortChannels and active-backup or
   balance-xor bonds are supported. An MCLAG domain is up when two switches have mirrored
   `MCLAG_DOMAIN` entries and the peer link works. Same-named PortChannels in `MCLAG_INTERFACE`
-  then act as a single LACP system, so a bond dual-homed to the pair bundles both links. Only
+  then act as a single LACP system, so a bond dual-homed to the pair bundles both links. So do
+  PortChannels on the same EVPN Ethernet segment (ESI multihoming), without a peer link. Only
   bundled or active members carry traffic.
 * **RoCE** (`protocol: roce`, `fabricsim/qos.py`): the packet walk records the physical switch
   ports it crosses and checks the lossless chain.
@@ -441,7 +442,9 @@ Sources and destinations can be `device`, `device:nic` or an IP address.
     route to the neighbour, admin down, link down.
   * **IPv4 unicast:** path vector with AS-path loop prevention, iBGP split horizon and route
     reflectors, ECMP up to `max_ebgp_paths` / `max_ibgp_paths` (default 64), plus network
-    statements and connected/static redistribution.
+    statements and connected/static/attached-host redistribution.
+  * **Route leaking:** `import_vrf` copies BGP routes between the VRFs of a switch, with an optional
+    route map.
   * **Routing on BGP switches:** each switch routes on its own table (connected, then static,
     then BGP).
   * **EVPN:** type-3 routes stretch a VNI between two VTEPs only when each learned the other's

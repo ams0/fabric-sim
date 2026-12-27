@@ -391,8 +391,8 @@ class SonicShell(Shell):
             lines = ["Codes: K - kernel route, C - connected, S - static, B - BGP, > - selected, * - FIB",
                      f"VRF {want}:", ""]
             for p, r in sorted(cp.rib.get((d.name, want), {}).items(), key=lambda kv: kv[1].prefix):
-                tag = {"C": "C", "S": "S", "B": "B"}[r.proto]
-                if r.proto == "C":
+                tag = r.proto
+                if r.proto in ("C", "H"):
                     lines.append(f"C>* {p} is directly connected, {r.nexthops[0].iface}")
                     continue
                 dist = "20/0" if r.proto == "B" else "1/0"

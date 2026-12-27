@@ -1,4 +1,4 @@
-# LAG and MCLAG
+# LAG, MCLAG and EVPN multihoming
 
 fabric-sim models what LACP would negotiate (`fabricsim/lag.py`), from configuration and cabling,
 for SONiC PortChannels and host bonds. It also models SONiC MCLAG, so a server can be dual-homed
@@ -94,8 +94,32 @@ VLAN_MEMBER:
 The generator's `--dual-homed` option and the
 [`mclag-two-tier-fw`](examples.md#mclag-two-tier-fw) example pre-load all of this.
 
-## Without MCLAG
+## EVPN multihoming
 
-If a bond is cabled to two switches that are **not** an MCLAG pair, each switch is a different
+EVPN multihoming (ESI-LAG) dual-homes a bond without a peer link. Give the PortChannel on each switch the
+same Ethernet segment and the same `system_mac`, and they present a single LACP system:
+
+```yaml
+# the same on every switch the bond is cabled to
+PORTCHANNEL:
+  PortChannel1: {admin_status: up, system_mac: "f2:00:00:00:00:01"}
+PORTCHANNEL_MEMBER:
+  "PortChannel1|Ethernet0": {}
+EVPN_ETHERNET_SEGMENT:
+  PortChannel1: {ifname: PortChannel1, esi: "00f20000f20000000001", esi_type: TYPE_0_OPERATOR_CONFIGURED}
+```
+
+- **ESI:** 10 bytes of hex. Types 1 (`TYPE_1_LACP_BASED`) and 3 (`TYPE_3_MAC_BASED`) can use `esi: AUTO`,
+  derived from `system_mac` and the PortChannel number, so the numbers must match too.
+- **Mismatch:** a different ESI or `system_mac` makes a different LACP system, and that link goes `standby`.
+- **Forwarding:** a switch reaches the host over its own link to it. If that link fails, it needs another
+  way there: a stretched VLAN, or the other leaf's [host route](routing.md#attached-hosts).
+- **Exclusive:** a PortChannel is either in an Ethernet segment or an MCLAG interface.
+
+The UI's Live tab shows the ESI. What is simplified is listed in [Limitations](limitations.md#control-plane).
+
+## Without MCLAG or multihoming
+
+If a bond is cabled to two switches that are neither an MCLAG pair nor on one Ethernet segment, each switch is a different
 LACP system. LACP then bundles only the links to one of them, and the others go `standby`. This
 is the classic misconfiguration, and the UI shows it as an amber cable.

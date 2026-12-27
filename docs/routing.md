@@ -61,9 +61,11 @@ reason:
 Each BGP switch routes on its own table per VRF:
 - **Connected:** a routed port that goes down withdraws its connected route.
 - **Static:** `STATIC_ROUTE`; several `nexthop`s are ECMP.
+- **Attached hosts:** optional /32s for the hosts behind an interface, see [below](#attached-hosts).
 - **BGP:** as above.
 
-Longest-prefix match wins; on equal length connected beats static, which beats BGP.
+Longest-prefix match wins; on equal length connected beats static, then attached
+hosts, then BGP.
 
 ## EVPN
 
@@ -96,13 +98,40 @@ the VNI stops stretching. A trace then fails with "ARP failed", as it would on a
 
 A tenant VRF with an L3VNI (`VRF|Vrf-a {vni: "50001"}`), a BGP instance
 (`BGP_GLOBALS|Vrf-a`) and `BGP_GLOBALS_AF|Vrf-a|l2vpn_evpn {advertise-ipv4-unicast: "true"}`
-advertises its connected and static routes as type-5 routes. VRFs that share the L3VNI on other
+advertises its connected, static and BGP routes as type-5 routes, except those it learned as type-5. VRFs that share the L3VNI on other
 VTEPs install them with next hop `VXLAN <switch> (VTEP <ip>)`.
 
 A packet routed to such a next hop is encapsulated to the remote VTEP, decapsulated into the VRF
 with the same L3VNI there, and routed again. This is how
 [`evpn-irb-vrf`](examples.md#evpn-irb-vrf) sends one leaf's tenant traffic to a firewall on the
 other leaf, through a type-5 default route.
+
+## Route leaking between VRFs
+
+`import_vrf` copies the BGP routes of other VRFs on the same switch into a VRF, like FRR's `import vrf`:
+
+```yaml
+BGP_GLOBALS_AF:
+  "Vrf-a|ipv4_unicast": {import_vrf: [Vrf-shared], import_vrf_route_map: FROM-SHARED}   # the map is optional
+  "Vrf-shared|ipv4_unicast": {import_vrf: [Vrf-a]}
+ROUTE_REDISTRIBUTE:
+  "Vrf-a|connected|bgp|ipv4": {}
+  "Vrf-shared|connected|bgp|ipv4": {}
+```
+
+- Both VRFs need a BGP instance, and only routes in the source VRF's **BGP** table are copied: redistribute
+  its connected and static routes. Routes learned from neighbours or as type-5 are included.
+- Traffic needs a route each way, so hosts talk only when both VRFs import from each other.
+- A leaked route has next hop `VRF <source>`: the packet is forwarded with the source VRF's route.
+- In the route map, `match_src_vrf` is the VRF the route comes from.
+- A leaked route is advertised to neighbours and as type-5, but never leaked again to a third VRF.
+
+## Attached hosts
+
+`ATTACHED_HOST|<interface>|ipv4` adds a /32 route for every host behind that VLAN or routed interface. With
+`ROUTE_REDISTRIBUTE|<vrf>|attached-host|bgp|ipv4` they go into BGP and type-5 routes, so other switches send
+traffic straight to the leaf where the host is, even when several leaves have the same anycast subnet.
+Hosts reached over EVPN are left to their own leaf. Route maps match them with `match_protocol: attached-host`.
 
 ## Routing policy
 
@@ -121,7 +150,7 @@ BGP_NEIGHBOR_AF:
 ```
 
 - **Where they apply:** `route_map_in` and `route_map_out` on a neighbour's address family (IPv4 unicast
-  and EVPN), `route_map` on `ROUTE_REDISTRIBUTE`, and `advertise-ipv4-unicast-route-map` on a VRF's
+  and EVPN), `route_map` on `ROUTE_REDISTRIBUTE`, `import_vrf_route_map`, and `advertise-ipv4-unicast-route-map` on a VRF's
   `l2vpn_evpn` for type-5 routes.
 - **Order:** statements run by sequence number. The first one whose conditions all match decides. A
   route that matches none is **denied**, as in FRR.
@@ -166,7 +195,7 @@ a VTEP per leaf. See [Pod generator](generator.md#--bgp-evpn).
 ## Simplifications
 
 - Best path stops after MED: no weight, origin, IGP metric or router-ID steps. Equal paths are ECMP.
-- Policies can't set the next hop, and there is no route leaking between VRFs.
+- Policies can't set the next hop.
 - Next hop is always next-hop-self.
 - No timers, BFD or graceful restart: state is computed, not negotiated over time.
 - EVPN type-2 (MAC/IP) routes are not modelled; type-3 decides L2 reachability.

@@ -10,7 +10,7 @@ from .schema import Box, Keys, Lst, accept_leaf, enum_leaf, field_leaf, int_leaf
 ACTIONS = {"PERMIT": "permit", "DENY": "deny"}
 STMT = ("ROUTE_MAP", "{map}|{stmt}")
 PROTOCOLS = {"DIRECTLY_CONNECTED": "connected", "STATIC": "static", "BGP": "bgp",
-             "ATTACHED_HOST": "attached-host"}  # the simulator has no attached-host routes: never matches
+             "ATTACHED_HOST": "attached-host"}
 
 
 def _row(table: str, row: str, **defaults: Any):

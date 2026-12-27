@@ -7,8 +7,8 @@ CLI and the UI, and the other way round. Writes get the same validation, and are
 
 | Root | Configures |
 |---|---|
-| `openconfig-interfaces:interfaces` | ports, PortChannels, VLANs, loopbacks, sub-interfaces, addresses |
-| `openconfig-network-instance:network-instances` | VRFs, static routes, BGP, redistribution |
+| `openconfig-interfaces:interfaces` | ports, PortChannels, VLANs, loopbacks, sub-interfaces, addresses, the management port |
+| `openconfig-network-instance:network-instances` | VRFs, static routes, BGP, redistribution, route leaking, attached hosts, Ethernet segments |
 | `openconfig-acl:acl` | IPv4 / IPv6 ACLs and their bindings |
 | `openconfig-routing-policy:routing-policy` | prefix, community and AS-path sets, and policies (route maps) |
 
@@ -64,9 +64,13 @@ gc.set(update=[("/openconfig-interfaces:interfaces/interface[name=Ethernet0]/con
 | `routed-vlan` addresses | `VLAN_INTERFACE` |
 | `routed-vlan/ipv4/sag-ipv4/config/static-anycast-gateway` | `SAG\|Vlan100\|IPv4` |
 | `ipv6/config/enabled` | `ipv6_use_link_local_only`, for BGP unnumbered |
+| `interface[name=Management0]`: `config`, and addresses on subinterface 0 | `MGMT_PORT\|eth0`, `MGMT_INTERFACE\|eth0\|<address>` |
 
 `access-vlan` and `native-vlan` are both the untagged VLAN; the port reads back as `TRUNK` once it
 has tagged VLANs. The VLAN must exist.
+
+`Management0` is out of band: it never joins the fabric, and its address replaces the topology's
+`mgmt_ip` in what LLDP neighbours see. It is still simulated and not reachable.
 
 ## Network instances
 
@@ -79,8 +83,14 @@ has tagged VLANs. The VLAN must exist.
   - neighbours by address, port or sub-interface: `peer-as` or `peer-type`, `enabled`, `local-as` with
     `local-as-no-prepend` / `local-as-replace-as`, `ebgp-multihop`, `transport/config/local-address`, route-reflector
     client, and per address family `enabled`, `as-override`, `import-policy` and `export-policy`.
-- **Redistribution:** `table-connections`, from `DIRECTLY_CONNECTED` or `STATIC` to `BGP`, with an
+- **Redistribution:** `table-connections`, from `DIRECTLY_CONNECTED`, `STATIC` or `ATTACHED_HOST` to `BGP`, with an
   optional `import-policy`.
+- **[Route leaking](routing.md#route-leaking-between-vrfs):** `import-network-instance/config` under the BGP
+  `IPV4_UNICAST` address family, with `name` (the source VRFs) and `policy-name`.
+- **[Attached hosts](routing.md#attached-hosts):** `protocols/protocol[ATTACHED_HOST][attached-host]`, with the
+  interfaces to generate host routes for.
+- **[Ethernet segments](lag-mclag.md#evpn-multihoming):** `evpn/ethernet-segments` in `default`: `esi`, `esi-type`,
+  `interface` and the DF `preference`.
 - **Anycast gateway MAC:** `global-sag/config/anycast-mac`.
 
 ## ACLs
@@ -109,4 +119,6 @@ numbers: they become route map sequence numbers.
 - **BGP:** `timers`, `enable-bfd`, `capability-extended-nexthop`, `as-notation`, `multihop-ttl` and
   `prefix-limit`.
 - **Anycast gateway:** the MAC address. Reachability doesn't depend on it.
-- **Conditions on `ATTACHED_HOST` routes:** the simulator has none, so they never match.
+- **EVPN multihoming:** `evpn-mh` timers (`startup-delay`, `mac-holdtime`, `neigh-holdtime`) and the DF
+  election `preference`.
+- **Management0:** `enabled`, `mtu` and `description`.

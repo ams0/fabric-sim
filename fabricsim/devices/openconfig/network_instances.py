@@ -6,14 +6,15 @@ import ipaddress
 from typing import Any
 
 from ...policy import is_number
-from .interfaces import drop_empty_l3, ensure_l3
+from ..sonic_checks import ESI_TYPES
+from .interfaces import drop_empty_l3, ensure_l3, interface_key, l3_table
 from .schema import (Box, Keys, Leaf, Lst, bad, bool_leaf, const_leaf, enum_leaf, field_leaf, int_leaf, key_leaf,
                      list_leaf, row_keys, strip, to_uint)
 
 L3_ROWS = ("INTERFACE", "VLAN_INTERFACE", "PORTCHANNEL_INTERFACE", "LOOPBACK_INTERFACE", "VLAN_SUB_INTERFACE")
 AFI = {"IPV4_UNICAST": "ipv4_unicast", "IPV6_UNICAST": "ipv6_unicast", "L2VPN_EVPN": "l2vpn_evpn"}
 AFI_BACK = {v: k for k, v in AFI.items()}
-SOURCES = {"DIRECTLY_CONNECTED": "connected", "STATIC": "static"}
+SOURCES = {"DIRECTLY_CONNECTED": "connected", "STATIC": "static", "ATTACHED_HOST": "attached-host"}
 SOURCES_BACK = {v: k for k, v in SOURCES.items()}
 FAMILIES = {"IPV4": "ipv4", "IPV6": "ipv6"}
 
@@ -43,6 +44,8 @@ def _bound(db: dict, k: Keys) -> list[tuple[str]]:
 
 
 def _bind(db: dict, k: Keys) -> None:
+    if interface_key(k["port"]) == "eth0":
+        raise ValueError("the management interface cannot be bound to a network instance")
     row = ensure_l3(db, k["port"])
     if k["ni"] == "default":
         row.pop("vrf_name", None)
@@ -112,6 +115,32 @@ STATIC_ROUTES = Box({"static": Lst(("prefix",), ("prefix",), Box({
     check=_need_a_hop, norm=str)}, when=lambda k: k["proto"] == "STATIC")
 
 
+# ---- attached hosts ----------------------------------------------------------------
+
+def _instance_of(db: dict, name: str) -> str:
+    return db.get(l3_table(name), {}).get(name, {}).get("vrf_name") or "default"
+
+
+def _attached(db: dict, k: Keys) -> list[tuple[str, str]]:
+    rows = (key.split("|") for key in db.get("ATTACHED_HOST", {}))
+    return [(family.upper(), name) for name, family in rows if _instance_of(db, name) == k["ni"]]
+
+
+def _attach(db: dict, k: Keys) -> None:
+    if k["fam"] not in FAMILIES:
+        raise ValueError("address-family must be IPV4 or IPV6")
+    if _instance_of(db, k["port"]) != k["ni"]:
+        raise ValueError(f"{k['port']} is not in network instance {k['ni']}")
+    db.setdefault("ATTACHED_HOST", {}).setdefault(f"{k['port']}|{FAMILIES[k['fam']]}", {})
+
+
+ATTACHED_HOSTS = Box({"interfaces": Box({"interface": Lst(
+    ("address-family", "interface-id"), ("fam", "port"),
+    Box({"config": Box({"address-family": key_leaf("fam"), "interface-id": key_leaf("port")})}), _attached, _attach,
+    lambda db, k: db.get("ATTACHED_HOST", {}).pop(f"{k['port']}|{FAMILIES[k['fam']]}", None))})},
+    when=lambda k: k["proto"] == "ATTACHED_HOST")
+
+
 # ---- BGP -------------------------------------------------------------------------
 
 GLOBAL, GLOBAL_AF = ("BGP_GLOBALS", "{ni}"), ("BGP_GLOBALS_AF", "{ni}|{af}")
@@ -162,6 +191,10 @@ GLOBAL_AFS = Box({"afi-safi": Lst(("afi-safi-name",), ("af",), Box({
         "config": Box({"prefix": key_leaf("net", norm=str)})}),
         lambda db, k: [(p,) for (p,) in row_keys(db, "BGP_GLOBALS_AF_NETWORK", f"{k['ni']}|{k['af']}|", 3)],
         *_row("BGP_GLOBALS_AF_NETWORK", "{ni}|{af}|{net}"), norm=str)}, when=lambda k: not _evpn(k)),
+    "import-network-instance": Box({"config": Box({
+        "name": list_leaf(*GLOBAL_AF, "import_vrf"),
+        "policy-name": field_leaf(*GLOBAL_AF, "import_vrf_route_map"),
+    })}, when=lambda k: k["af"] == "ipv4_unicast"),
     "l2vpn-evpn": Box({
         "config": Box({"advertise-all-vni": bool_leaf(*GLOBAL_AF, "advertise-all-vni")}),
         "route-advertise": Box({"route-advertise-list": Lst(("advertise-afi-safi",), ("adv",), Box({"config": Box({
@@ -252,12 +285,14 @@ BGP = Box({
 
 def _protocols(db: dict, k: Keys) -> list[tuple[str, str]]:
     out = [("BGP", "bgp")] if k["ni"] in db.get("BGP_GLOBALS", {}) else []
-    return out + ([("STATIC", "static")] if row_keys(db, "STATIC_ROUTE", f"{k['ni']}|", 2) else [])
+    if row_keys(db, "STATIC_ROUTE", f"{k['ni']}|", 2):
+        out.append(("STATIC", "static"))
+    return out + ([("ATTACHED_HOST", "attached-host")] if _attached(db, k) else [])
 
 
 def _create_protocol(db: dict, k: Keys) -> None:
-    if (k["proto"], k["pname"]) not in (("BGP", "bgp"), ("STATIC", "static")):
-        raise ValueError("only protocols [BGP,bgp] and [STATIC,static] are modelled")
+    if (k["proto"], k["pname"]) not in (("BGP", "bgp"), ("STATIC", "static"), ("ATTACHED_HOST", "attached-host")):
+        raise ValueError("only protocols [BGP,bgp], [STATIC,static] and [ATTACHED_HOST,attached-host] are modelled")
     if k["proto"] == "BGP":
         db.setdefault("BGP_GLOBALS", {}).setdefault(k["ni"], {})
 
@@ -270,6 +305,7 @@ def _delete_protocol(db: dict, k: Keys) -> None:
 PROTOCOLS = Box({"protocol": Lst(("identifier", "name"), ("proto", "pname"), Box({
     "config": Box({"identifier": key_leaf("proto"), "name": key_leaf("pname"), "enabled": const_leaf(lambda k: True)}),
     "static-routes": STATIC_ROUTES,
+    "attached-host": ATTACHED_HOSTS,
     "bgp": BGP,
 }), _protocols, _create_protocol, _delete_protocol)})
 
@@ -281,7 +317,7 @@ def _tables(db: dict, k: Keys) -> list[tuple[str, str, str]]:
 
 def _connection(k: Keys) -> str:
     if k["src"] not in SOURCES or k["dst"] != "BGP" or k["fam"] not in FAMILIES:
-        raise ValueError("only DIRECTLY_CONNECTED or STATIC to BGP can be redistributed")
+        raise ValueError("only DIRECTLY_CONNECTED, STATIC or ATTACHED_HOST to BGP can be redistributed")
     return f"{k['ni']}|{SOURCES[k['src']]}|bgp|{FAMILIES[k['fam']]}"
 
 
@@ -298,6 +334,23 @@ TABLE_CONNECTIONS = Box({"table-connection": Lst(
     _tables, lambda db, k: db.setdefault("ROUTE_REDISTRIBUTE", {}).setdefault(_connection(k), {}) and None,
     lambda db, k: db.get("ROUTE_REDISTRIBUTE", {}).pop(_connection(k), None))})
 
+SEGMENT = ("EVPN_ETHERNET_SEGMENT", "{es}")
+MULTIHOMING = ("EVPN_MH_GLOBAL", "{ni}")
+EVPN = Box({"evpn-mh": Box({"config": Box({
+    "startup-delay": int_leaf(*MULTIHOMING, "startup_delay"),
+    "mac-holdtime": int_leaf(*MULTIHOMING, "mac_holdtime"),
+    "neigh-holdtime": int_leaf(*MULTIHOMING, "neigh_holdtime"),
+})}), "ethernet-segments": Box({"ethernet-segment": Lst(("name",), ("es",), Box({
+    "config": Box({
+        "name": key_leaf("es"),
+        "esi-type": enum_leaf(*SEGMENT, "esi_type", {t: t for t in ESI_TYPES}),
+        "esi": field_leaf(*SEGMENT, "esi", strip),
+        "interface": field_leaf(*SEGMENT, "ifname"),
+    }),
+    "df-election": Box({"config": Box({"preference": int_leaf(*SEGMENT, "df_pref")})}),
+}), lambda db, k: [(n,) for n in db.get("EVPN_ETHERNET_SEGMENT", {})], *_row(*SEGMENT))},
+    when=lambda k: k["ni"] == "default")})
+
 NETWORK_INSTANCES = Box({"network-instance": Lst(("name",), ("ni",), Box({
     "config": Box({
         "name": key_leaf("ni"),
@@ -309,6 +362,7 @@ NETWORK_INSTANCES = Box({"network-instance": Lst(("name",), ("ni",), Box({
     }),
     "global-sag": Box({"config": Box({"anycast-mac": field_leaf("SAG_GLOBAL", "IP", "gwmac")})}),
     "interfaces": BOUND_INTERFACES,
+    "evpn": EVPN,
     "protocols": PROTOCOLS,
     "table-connections": TABLE_CONNECTIONS,
 }), _instances, _create_instance, _delete_instance)})

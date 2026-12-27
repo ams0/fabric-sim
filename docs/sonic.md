@@ -50,6 +50,9 @@ Multi-key lists use comma-separated keys, e.g. `VLAN_MEMBER_LIST=Vlan100,Etherne
 | `sonic-static-route` | `STATIC_ROUTE_LIST` |
 | `sonic-portchannel`, `sonic-portchannel-interface` | `PORTCHANNEL_LIST`, `PORTCHANNEL_MEMBER_LIST`, `PORTCHANNEL_INTERFACE[_IPADDR]_LIST` |
 | `sonic-mclag` | `MCLAG_DOMAIN_LIST` (source_ip, peer_ip, peer_link), `MCLAG_INTERFACE_LIST` |
+| `sonic-evpn-mh` | `EVPN_ETHERNET_SEGMENT_LIST` (ifname, esi, esi_type, df_pref), `EVPN_MH_GLOBAL_LIST` |
+| `sonic-attached-host` | `ATTACHED_HOST_LIST` (simulator's own name, see [Limitations](limitations.md#apis)) |
+| `sonic-mgmt_port`, `sonic-mgmt_interface` | `MGMT_PORT_LIST`, `MGMT_INTERFACE_LIST` (`eth0`, out of band) |
 | `sonic-bgp-global`, `sonic-bgp-neighbor`, `sonic-route-common` | `BGP_GLOBALS_LIST`, `BGP_GLOBALS_AF_LIST`, `BGP_GLOBALS_AF_NETWORK_LIST`, `BGP_NEIGHBOR_LIST`, `BGP_NEIGHBOR_AF_LIST`, `ROUTE_REDISTRIBUTE_LIST` |
 | `sonic-routing-policy-sets`, `sonic-route-map` | `PREFIX_SET_LIST`, `PREFIX_LIST`, `EXTENDED_PREFIX_LIST`, `COMMUNITY_SET_LIST`, `AS_PATH_SET_LIST`, `ROUTE_MAP_SET_LIST`, `ROUTE_MAP_LIST` |
 | `sonic-port-qos-map`, `sonic-dscp-tc-map`, `sonic-tc-queue-map`, `sonic-tc-priority-group-map` | `PORT_QOS_MAP_LIST` (pfc_enable, maps) and the map lists (CONFIG_DB shape, e.g. `{"name":"AZURE","26":"3"}`) |
@@ -71,7 +74,7 @@ What gets rejected, for example:
   port untagged in two VLANs.
 - **VXLAN and VRFs:** a VNI mapped twice; a reference to a VRF that doesn't exist.
 - **LAG and MCLAG:** a PortChannel member that also has its own VLAN membership; an MCLAG
-  interface without a PortChannel.
+  interface without a PortChannel; one ESI on two PortChannels of a switch.
 - **QoS:** `pfc_enable` outside 0-7; deleting a buffer profile that is still in use.
 - **BGP:** a neighbour in a VRF without a BGP instance; an `asn` that isn't a number, `external` or
   `internal`; an address family on a neighbour that doesn't exist.
@@ -210,7 +213,8 @@ MCLAG_INTERFACE:
   "1|PortChannel1": {if_type: PortChannel}
 ```
 
-See [LAG and MCLAG](lag-mclag.md).
+To dual-home without a peer link, use an Ethernet segment instead of the `MCLAG_*` tables. See
+[LAG, MCLAG and EVPN multihoming](lag-mclag.md).
 
 ### BGP
 

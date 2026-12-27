@@ -118,6 +118,7 @@ export interface LagGroupStatus {
   oper_up: boolean
   members: Record<string, LagMemberState>
   mclag_domain: string | null
+  esi: string | null
   mode: string
 }
 
@@ -212,7 +213,7 @@ export interface BgpSession {
 
 export interface RibRoute {
   prefix: string
-  protocol: 'connected' | 'static' | 'bgp'
+  protocol: 'connected' | 'static' | 'attached-host' | 'bgp'
   nexthops: string[]
   as_path: number[]
   learned_from: string | null
