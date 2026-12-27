@@ -14,11 +14,13 @@ A session is configured with `BGP_NEIGHBOR|<vrf>|<neighbor>`:
 
 | Neighbor key | Session type |
 |---|---|
-| an interface name (`Ethernet120`) | **unnumbered**: the port must be a routed interface (`INTERFACE\|Ethernet120`, with or without an address) |
+| an interface name (`Ethernet120`, `Ethernet120.10`) | **unnumbered**: it must be a routed interface (`INTERFACE\|Ethernet120` or `VLAN_SUB_INTERFACE\|Ethernet120.10`, with or without an address) |
 | an IP address | **numbered**: directly connected for eBGP; with `ebgp_multihop`, or for iBGP, reachable through the routing table |
 
 `asn` is a number, `external` (any AS other than mine) or `internal` (my AS). `admin_status: down`
-shuts the session down.
+shuts the session down. `local_asn` presents another AS to this neighbour, with
+`local_as_no_prepend` and `local_as_replace_as` as in FRR; `local_addr` sets the source address the
+other side must peer with.
 
 A session is **Established** when both sides are configured for each other, the AS numbers
 match, the transport works, and neither side is shut down. Otherwise it shows a state and a
@@ -44,11 +46,15 @@ reason:
   `ROUTE_REDISTRIBUTE|<vrf>|connected|bgp|ipv4` or `...|static|bgp|ipv4`.
 - **Propagation:** path vector with AS-path loop prevention, iBGP split horizon and route
   reflection.
-- **Best path:** the shortest AS path. Equal paths are kept for **ECMP**, up to `max_ebgp_paths`
+- **Best path:** highest local preference, then shortest AS path, then lowest MED between paths from
+  the same neighbouring AS. Equal paths are kept for **ECMP**, up to `max_ebgp_paths`
   / `max_ibgp_paths` in `BGP_GLOBALS_AF|<vrf>|ipv4_unicast` (default 64, like SONiC's FRR
   template).
 - **Next hop:** always the advertising router ("next-hop-self"); recursive next hops are resolved
   in the data plane.
+
+- **Network import check:** with `network_import_check: "true"` in `BGP_GLOBALS`, a network statement
+  only originates a prefix that is in the routing table.
 
 ### Routing on BGP switches
 
@@ -98,6 +104,46 @@ with the same L3VNI there, and routed again. This is how
 [`evpn-irb-vrf`](examples.md#evpn-irb-vrf) sends one leaf's tenant traffic to a firewall on the
 other leaf, through a type-5 default route.
 
+## Routing policy
+
+Route maps (`fabricsim/policy.py`) decide which routes are exchanged and change their attributes.
+
+```yaml
+PREFIX_SET:    {TENANTS: {mode: IPv4}}
+PREFIX:        {"TENANTS|10.0.0.0/8|16..24": {}}          # or exact; or <set>|<sequence>|<prefix>|<range>
+COMMUNITY_SET: {EDGE: {community_member: ["65000:1"], match_action: ANY}}
+ROUTE_MAP_SET: {FROM-SPINE: {}}
+ROUTE_MAP:
+  "FROM-SPINE|10": {route_operation: deny, match_community: EDGE}
+  "FROM-SPINE|20": {route_operation: permit, match_prefix_set: TENANTS, set_local_pref: "200"}
+BGP_NEIGHBOR_AF:
+  "default|Ethernet120|ipv4_unicast": {route_map_in: [FROM-SPINE]}
+```
+
+- **Where they apply:** `route_map_in` and `route_map_out` on a neighbour's address family (IPv4 unicast
+  and EVPN), `route_map` on `ROUTE_REDISTRIBUTE`, and `advertise-ipv4-unicast-route-map` on a VRF's
+  `l2vpn_evpn` for type-5 routes.
+- **Order:** statements run by sequence number. The first one whose conditions all match decides. A
+  route that matches none is **denied**, as in FRR.
+- **Conditions:** `match_prefix_set`, `match_community`, `match_as_path` (regular expressions, `_` as in
+  FRR), `match_protocol`, `match_src_vrf`, `match_local_pref`, `match_med`.
+- **Actions:** `set_local_pref`, `set_med` (`50`, `+5`, `-5`), `set_asn` with `set_repeat_asn` (prepend),
+  `set_community_inline` / `set_community_ref` with `set_community_option` (`ADD`, `REPLACE`, `REMOVE`),
+  and `set_community_delete`.
+- The `no-export` and `no-advertise` communities are honoured.
+
+Regular expressions are limited (128 characters, 3 quantifiers, no repeated groups), because they run on
+every query. A prepend repeats at most 10 times.
+
+Any other field is refused. Filtered routes are listed on the Routing page and under `filtered` in
+`GET /sim/devices/<name>/routing`, and a trace that finds no route names the policy:
+
+```
+leaf1: no route to 10.50.2.10 in VRF Vrf1 (routing table: connected, static, BGP); 10.50.2.0/24 was filtered on leaf2 (advertise type-5: route-map T5 deny 10)
+```
+
+The same policy can be written as [OpenConfig](openconfig.md#routing-policy).
+
 ## ECMP
 
 When a route has several usable next hops (BGP multipath, a static route with several
@@ -119,8 +165,8 @@ a VTEP per leaf. See [Pod generator](generator.md#--bgp-evpn).
 
 ## Simplifications
 
-- Best path is shortest AS path only: no local-preference, MED or communities, and no route
-  maps or prefix lists.
+- Best path stops after MED: no weight, origin, IGP metric or router-ID steps. Equal paths are ECMP.
+- Policies can't set the next hop, and there is no route leaking between VRFs.
 - Next hop is always next-hop-self.
 - No timers, BFD or graceful restart: state is computed, not negotiated over time.
 - EVPN type-2 (MAC/IP) routes are not modelled; type-3 decides L2 reachability.

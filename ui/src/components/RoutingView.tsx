@@ -1,12 +1,23 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { GitFork, Search } from 'lucide-react'
 import { api } from '../api'
-import type { BgpSession, DeviceRouting, SimStatus } from '../types'
+import type { BgpSession, DeviceRouting, RibRoute, SimStatus } from '../types'
 
 function stateClass(s: string) {
   if (s === 'Established') return 'ok'
   if (s.startsWith('Idle')) return 'off'
   return s === 'OpenSent' ? 'error' : 'busy'
+}
+
+const DEFAULT_LOCAL_PREF = 100
+
+/** BGP attributes that policy has changed from their defaults. */
+function attributes(r: RibRoute) {
+  return [
+    r.local_pref !== DEFAULT_LOCAL_PREF && `local-pref ${r.local_pref}`,
+    r.med !== 0 && `MED ${r.med}`,
+    ...r.communities,
+  ].filter(Boolean).join(' · ')
 }
 
 export function RoutingView({ status, onError }: { status: SimStatus | null; onError: (m: string) => void }) {
@@ -44,6 +55,7 @@ export function RoutingView({ status, onError }: { status: SimStatus | null; onE
   const up = sessions.filter((s) => s.state === 'Established').length
   const vrfs = routing ? Object.keys(routing.rib).sort((a, b) => (a === 'default' ? -1 : b === 'default' ? 1 : a.localeCompare(b))) : []
   const routes = routing?.rib[vrf] ?? []
+  const filtered = routing?.filtered.filter((f) => f.vrf === vrf) ?? []
   const ecmp = routes.filter((r) => r.nexthops.length > 1).length
 
   return (
@@ -116,7 +128,7 @@ export function RoutingView({ status, onError }: { status: SimStatus | null; onE
             </div>
             {routing && !routing.enabled ? <div className="empty">{device} does not run BGP.</div> : (
               <table className="dtable rib">
-                <thead><tr><th>Prefix</th><th>Protocol</th><th>Next hops</th><th>AS path</th></tr></thead>
+                <thead><tr><th>Prefix</th><th>Protocol</th><th>Next hops</th><th>AS path</th><th>Attributes</th></tr></thead>
                 <tbody>
                   {routes.map((r) => (
                     <tr key={r.prefix}>
@@ -129,10 +141,23 @@ export function RoutingView({ status, onError }: { status: SimStatus | null; onE
                         </div>
                       </td>
                       <td className="mono small">{r.as_path.length ? r.as_path.join(' ') : '—'}</td>
+                      <td className="mono small">{attributes(r) || '—'}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
+            )}
+            {filtered.length > 0 && (
+              <div className="vteps">
+                <h3>Filtered by policy</h3>
+                <div className="nh-list">
+                  {filtered.map((f) => (
+                    <span key={`${f.afi_safi}-${f.prefix}-${f.direction}-${f.peer}`} className="nh">
+                      {f.prefix ?? 'type-3'} {f.peer ? `${f.direction === 'in' ? 'from' : 'to'} ${f.peer}` : f.direction}: {f.reason}
+                    </span>
+                  ))}
+                </div>
+              </div>
             )}
             {routing && Object.keys(routing.remote_vteps).length > 0 && (
               <div className="vteps">

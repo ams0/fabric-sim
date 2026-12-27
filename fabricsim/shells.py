@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from .devices import junos_config as jc
 from .devices.gpu import DEFAULT_NIC_QOS, EndpointDevice, GpuNode
-from .devices.sonic import VLAN_RE, RestconfError, SonicSwitch
+from .devices.sonic import VLAN_RE, RestconfError, SonicSwitch, l3_addresses
 from .devices.srx import LT_IFNAME, ROOT, SYSTEM_KEYS, SYSTEM_WORDS, JunosRpcError, SrxFirewall
 
 if TYPE_CHECKING:
@@ -306,15 +306,11 @@ class SonicShell(Shell):
         d: SonicSwitch = self.dev
         db = d.config_db
         rows = []
-        for t in ("INTERFACE", "VLAN_INTERFACE", "PORTCHANNEL_INTERFACE", "LOOPBACK_INTERFACE"):
-            entries = db.get(t, {})
-            for k in sorted(entries):
-                if "|" not in k:
-                    continue
-                name, ip = k.split("|")
-                vrf = entries.get(name, {}).get("vrf_name", "")
-                up = d.port_oper_up(name) if name in d.port_names else True
-                rows.append([name, vrf, ip, f"up/{'up' if up else 'down'}", "N/A", "N/A"])
+        for t, name, ip in l3_addresses(db):
+            vrf = db.get(t, {}).get(name, {}).get("vrf_name", "")
+            port = name.partition(".")[0]
+            up = d.port_oper_up(port) if port in d.port_names else True
+            rows.append([name, vrf, ip, f"up/{'up' if up else 'down'}", "N/A", "N/A"])
         return table(["Interface", "Master", "IPv4 address/mask", "Admin/Oper", "BGP Neighbor", "Neighbor IP"], rows)
 
     def _vlan_brief(self) -> str:
@@ -407,13 +403,9 @@ class SonicShell(Shell):
                     lines.append(f"{lead} {via}")
             return "\n".join(lines)
         lines = ["Codes: K - kernel route, C - connected, S - static, B - BGP", ""]
-        for t in ("INTERFACE", "VLAN_INTERFACE", "PORTCHANNEL_INTERFACE", "LOOPBACK_INTERFACE"):
-            entries = db.get(t, {})
-            for k in entries:
-                if "|" in k:
-                    name, ip = k.split("|")
-                    if (entries.get(name, {}).get("vrf_name") or "default") == want:
-                        lines.append(f"C>* {ipaddress.ip_interface(ip).network} is directly connected, {name}")
+        for t, name, ip in l3_addresses(db):
+            if (db.get(t, {}).get(name, {}).get("vrf_name") or "default") == want:
+                lines.append(f"C>* {ipaddress.ip_interface(ip).network} is directly connected, {name}")
         for k, f in db.get("STATIC_ROUTE", {}).items():
             vrf, _, prefix = k.partition("|")
             if vrf == want:

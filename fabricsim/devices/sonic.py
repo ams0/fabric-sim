@@ -28,6 +28,9 @@ from urllib.parse import unquote
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
+from .. import policy
+from . import openconfig
+from .errors import RestconfError
 from ..common import make_basic_auth
 from .base import Device
 
@@ -97,7 +100,24 @@ LISTS: dict[str, dict[str, Any]] = {
     "ROUTE_REDISTRIBUTE_LIST": {"table": "ROUTE_REDISTRIBUTE",
                                 "keys": ["vrf_name", "src_protocol", "dst_protocol", "addr_family"],
                                 "module": "sonic-route-common"},
+    # Routing policy (evaluated in fabricsim/policy.py)
+    "PREFIX_SET_LIST": {"table": "PREFIX_SET", "keys": ["name"], "module": "sonic-routing-policy-sets"},
+    "PREFIX_LIST": {"table": "PREFIX", "keys": ["set_name", "ip_prefix", "masklength_range"],
+                    "module": "sonic-routing-policy-sets"},
+    "EXTENDED_PREFIX_LIST": {"table": "PREFIX", "keys": ["set_name", "sequence_number", "ip_prefix", "masklength_range"],
+                             "module": "sonic-routing-policy-sets"},
+    "COMMUNITY_SET_LIST": {"table": "COMMUNITY_SET", "keys": ["name"], "module": "sonic-routing-policy-sets"},
+    "AS_PATH_SET_LIST": {"table": "AS_PATH_SET", "keys": ["name"], "module": "sonic-routing-policy-sets"},
+    "ROUTE_MAP_SET_LIST": {"table": "ROUTE_MAP_SET", "keys": ["name"], "module": "sonic-route-map"},
+    "ROUTE_MAP_LIST": {"table": "ROUTE_MAP", "keys": ["route_map_name", "stmt_name"], "module": "sonic-route-map"},
+    # 802.1Q sub-interfaces and static anycast gateways
+    "VLAN_SUB_INTERFACE_LIST": {"table": "VLAN_SUB_INTERFACE", "keys": ["id"], "module": "sonic-vlan-sub-interface"},
+    "VLAN_SUB_INTERFACE_IPADDR_LIST": {"table": "VLAN_SUB_INTERFACE", "keys": ["id", "ip-prefix"],
+                                       "module": "sonic-vlan-sub-interface"},
+    "SAG_LIST": {"table": "SAG", "keys": ["ifname", "table_distinguisher"], "module": "sonic-sag"},
+    "SAG_GLOBAL_LIST": {"table": "SAG_GLOBAL", "keys": ["table_distinguisher"], "module": "sonic-sag"},
 }
+L3_TABLES = ("INTERFACE", "VLAN_INTERFACE", "PORTCHANNEL_INTERFACE", "LOOPBACK_INTERFACE", "VLAN_SUB_INTERFACE")
 AFI_SAFIS = {"ipv4_unicast", "ipv6_unicast", "l2vpn_evpn"}
 
 PC_RE = re.compile(r"^PortChannel\d{1,4}$")
@@ -131,20 +151,21 @@ TABLE_MODULE = {t: m for m, ts in MODULE_TABLES.items() for t in ts}
 VLAN_RE = re.compile(r"^Vlan(\d{1,4})$")
 
 
-class RestconfError(Exception):
-    def __init__(self, status: int, tag: str, message: str, path: str | None = None):
-        super().__init__(message)
-        self.status, self.tag, self.message, self.path = status, tag, message, path
-
-    def response(self) -> JSONResponse:
-        err: dict[str, Any] = {"error-type": "application", "error-tag": self.tag, "error-message": self.message}
-        if self.path:
-            err["error-path"] = self.path
-        return JSONResponse({"ietf-restconf:errors": {"error": [err]}}, status_code=self.status)
-
-
 def _strip(name: str) -> str:
     return name.split(":", 1)[1] if ":" in name else name
+
+
+def sub_interface_vlan(name: str, fields: dict[str, Any]) -> int:
+    """802.1Q tag of ``Ethernet0.10``: the ``vlan`` field, or the number after the dot."""
+    return int(fields.get("vlan") or name.partition(".")[2])
+
+
+def l3_addresses(db: dict) -> list[tuple[str, str, str]]:
+    """(table, interface, ip/prefix) of every L3 interface address, static anycast gateways included."""
+    out = [(t, *k.split("|", 1)) for t in L3_TABLES for k in db.get(t, {}) if "|" in k]
+    out += [("VLAN_INTERFACE", k.split("|")[0], ip) for k, f in db.get("SAG", {}).items()
+            for ip in policy.as_list(f.get("gwip"))]
+    return out
 
 
 def _entry_key(lname: str, entry: dict[str, Any]) -> str:
@@ -237,9 +258,13 @@ class SonicSwitch(Device):
                 ifname = key.split("|")[1] if table == "VLAN_MEMBER" else key.split("|")[0]
                 if ifname.startswith("Ethernet") and ifname not in fresh:
                     del db[table][key]
+        for key in [k for k in db.get("VLAN_SUB_INTERFACE", {}) if k.startswith("Ethernet")
+                    and k.split("|")[0].partition(".")[0] not in fresh]:
+            del db["VLAN_SUB_INTERFACE"][key]
         for t in db.get("ACL_TABLE", {}).values():
             if isinstance(t.get("ports"), list):
-                t["ports"] = [p for p in t["ports"] if not p.startswith("Ethernet") or p in fresh]
+                t["ports"] = [p for p in t["ports"]
+                              if not p.startswith("Ethernet") or p.partition(".")[0] in fresh]
         self.config_db = db
 
     def interfaces(self) -> list[str]:
@@ -316,10 +341,12 @@ class SonicSwitch(Device):
             if f.get("vni"):
                 vnis.setdefault(str(f["vni"]), f"VRF {name}")
         for table, parent_tbl in (("VLAN_INTERFACE", "VLAN"), ("INTERFACE", "PORT"), ("LOOPBACK_INTERFACE", None),
-                                  ("PORTCHANNEL_INTERFACE", "PORTCHANNEL")):
+                                  ("PORTCHANNEL_INTERFACE", "PORTCHANNEL"), ("VLAN_SUB_INTERFACE", None)):
             entries = db.get(table, {})
             for key, f in entries.items():
                 parts = key.split("|")
+                if len(parts) > 2:
+                    errs.append(f"{table} {key}: expected <interface>|<ip-prefix>")
                 if len(parts) == 1:
                     if parent_tbl and parts[0] not in db.get(parent_tbl, {}):
                         errs.append(f"{table} {key}: {parent_tbl} {parts[0]} does not exist")
@@ -358,7 +385,7 @@ class SonicSwitch(Device):
                 errs.append(f"ACL_TABLE {name}: unsupported type {f.get('type')}")
             ports_v = f.get("ports", []) or []
             for p in (ports_v.split(",") if isinstance(ports_v, str) else ports_v):
-                if p not in port_tbl and p not in pcs and not VLAN_RE.match(p):
+                if p not in port_tbl and p not in pcs and not VLAN_RE.match(p) and p not in db.get("VLAN_SUB_INTERFACE", {}):
                     errs.append(f"ACL_TABLE {name}: bound port {p} does not exist")
             if f.get("stage", "ingress").lower() not in ("ingress", "egress"):
                 errs.append(f"ACL_TABLE {name}: invalid stage {f.get('stage')}")
@@ -369,6 +396,12 @@ class SonicSwitch(Device):
             action = f.get("PACKET_ACTION")
             if action and action not in ("FORWARD", "DROP", "REDIRECT"):
                 errs.append(f"ACL_RULE {key}: invalid PACKET_ACTION {action}")
+            errs += [f"ACL_RULE {key}: {fld} must be a number, got {f[fld]!r}"
+                     for fld in ("PRIORITY", "IP_PROTOCOL", "L4_DST_PORT") if fld in f and not policy.is_number(f[fld])]
+            if "L4_DST_PORT_RANGE" in f:
+                lo, _, hi = str(f["L4_DST_PORT_RANGE"]).partition("-")
+                if not (policy.is_number(lo) and policy.is_number(hi) and int(lo) <= int(hi) <= 65535):
+                    errs.append(f"ACL_RULE {key}: invalid L4_DST_PORT_RANGE {f['L4_DST_PORT_RANGE']} (use <first>-<last>)")
             for fld in ("SRC_IP", "DST_IP"):
                 if fld in f:
                     try:
@@ -389,9 +422,42 @@ class SonicSwitch(Device):
                         ipaddress.ip_address(nh)
                     except ValueError:
                         errs.append(f"STATIC_ROUTE {key}: invalid nexthop {nh}")
+        errs += SonicSwitch._validate_gateways(db, port_tbl, pcs)
+        errs += policy.validate(db)
         errs += SonicSwitch._validate_mclag(db, port_tbl, pcs)
         errs += SonicSwitch._validate_bgp(db, port_tbl, pcs)
         errs += SonicSwitch._validate_qos(db, port_tbl, pcs)
+        return errs
+
+    @staticmethod
+    def _validate_gateways(db: dict, port_tbl: dict, pcs: dict) -> list[str]:
+        """Sub-interfaces and static anycast gateways."""
+        errs: list[str] = []
+        tags: dict[tuple[str, int], str] = {}
+        for name, f in db.get("VLAN_SUB_INTERFACE", {}).items():
+            if "|" in name:
+                continue
+            parent, _, index = name.partition(".")
+            vlan = str(f.get("vlan") or index)
+            if parent not in port_tbl and parent not in pcs:
+                errs.append(f"VLAN_SUB_INTERFACE {name}: parent interface {parent} does not exist")
+            if not policy.is_number(index) or not policy.is_number(vlan) or not 1 <= int(vlan) <= 4094:
+                errs.append(f"VLAN_SUB_INTERFACE {name}: expected <interface>.<number> with a vlan of 1-4094")
+                continue
+            other = tags.setdefault((parent, int(vlan)), name)
+            if other != name:
+                errs.append(f"VLAN_SUB_INTERFACE {name}: vlan {vlan} is already used by {other}")
+            if db.get("VLAN_MEMBER", {}).get(f"Vlan{vlan}|{parent}", {}).get("tagging_mode") == "tagged":
+                errs.append(f"VLAN_SUB_INTERFACE {name}: {parent} is a tagged member of Vlan{vlan}")
+        for key, f in db.get("SAG", {}).items():
+            ifname = key.partition("|")[0]
+            if ifname not in db.get("VLAN_INTERFACE", {}):
+                errs.append(f"SAG {key}: VLAN_INTERFACE {ifname} does not exist")
+            for ip in policy.as_list(f.get("gwip")):
+                try:
+                    ipaddress.ip_interface(ip)
+                except ValueError:
+                    errs.append(f"SAG {key}: invalid gateway address {ip}")
         return errs
 
     @staticmethod
@@ -456,7 +522,7 @@ class SonicSwitch(Device):
             vrf, _, nbr = key.partition("|")
             if vrf not in glob:
                 errs.append(f"BGP_NEIGHBOR {key}: BGP_GLOBALS {vrf} does not exist")
-            if nbr not in port_tbl and nbr not in pcs and not VLAN_RE.match(nbr):
+            if nbr not in port_tbl and nbr not in pcs and not VLAN_RE.match(nbr) and nbr not in db.get("VLAN_SUB_INTERFACE", {}):
                 try:
                     ipaddress.ip_address(nbr)
                 except ValueError:
@@ -764,6 +830,26 @@ class SonicSwitch(Device):
             "name": "chassis", "state": {"part-no": md["hwsku"], "serial-no": self.serial,
                                          "software-version": f"SONiC.{self.version}"}}]}}
 
+    def oc_tree(self, root: str) -> dict[str, Any]:
+        """A writable OpenConfig model: the configuration, overlaid with operational state where there is any."""
+        views = {"interfaces": self.oc_interfaces, "network-instances": self.oc_network_instances}
+        state = next(iter(views[root]().values())) if root in views else None
+        return openconfig.config_tree(self.config_db, root, state)
+
+    def oc_get(self, root: str, elems: list[openconfig.PathElem]) -> dict[str, Any]:
+        doc = self.oc_tree(root)
+        if not elems:
+            return doc
+        value = openconfig.navigate(next(iter(doc.values())), elems)
+        name, keys = elems[-1]
+        return {f"{openconfig.MODELS[root][0]}:{name}": [value] if keys else value}
+
+    def oc_write(self, method: str, root: str, elems: list[openconfig.PathElem], body: Any) -> int:
+        db = copy.deepcopy(self.config_db)
+        status = openconfig.apply_op(db, method, root, elems, body)
+        self.commit(db)
+        return status
+
     def oc_interfaces(self) -> dict[str, Any]:
         out = []
         for p in self.port_names:
@@ -794,6 +880,11 @@ class SonicSwitch(Device):
                                               "oper-status": "UP" if g["oper_up"] else "DOWN"}),
                         "openconfig-if-aggregate:aggregation": {"state": {
                             "member": list(g["members"]), "lag-type": "LACP" if g.get("lacp", True) else "STATIC"}}})
+        for table in ("VLAN", "LOOPBACK_INTERFACE"):
+            rows = self.config_db.get(table, {})
+            for name in dict.fromkeys(k.split("|")[0] for k in rows):
+                status = str(rows.get(name, {}).get("admin_status", "up")).upper()
+                out.append({"name": name, "state": {"name": name, "admin-status": status, "oper-status": status}})
         return {"openconfig-interfaces:interfaces": {"interface": out}}
 
     def _counters(self, port: str, speed_mbps: int, up: bool) -> dict[str, int]:
@@ -842,7 +933,7 @@ class SonicSwitch(Device):
         return {"openconfig-mclag:mclag": {"mclag-domains": {"mclag-domain": doms}}}
 
     def oc_network_instances(self) -> dict[str, Any]:
-        """Read-only OpenConfig network-instances: BGP neighbor state and the AFT (routing table)."""
+        """Operational state of OpenConfig network-instances: BGP neighbor state and the AFT (routing table)."""
         cp = self.sim.control_plane()
         view = cp.device_view(self.name) if cp is not None else {"sessions": [], "rib": {}}
         state_map = {"Established": "ESTABLISHED", "Active": "ACTIVE", "OpenSent": "OPENSENT"}
@@ -905,41 +996,36 @@ class SonicSwitch(Device):
             idx = raw.find(marker)
             return raw[idx + len(marker):]
 
+        async def json_body(request: Request) -> Any:
+            if request.method == "DELETE" or not await request.body():
+                return None
+            try:
+                return await request.json()
+            except ValueError:
+                raise RestconfError(400, "malformed-message", "invalid JSON") from None
+
         @app.api_route("/restconf/data/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
                        dependencies=[Depends(auth)])
         async def restconf(request: Request, path: str):
             sub = raw_after(request, "/restconf/data/")
             try:
-                if sub.startswith("openconfig-interfaces:interfaces"):
-                    if request.method != "GET":
-                        raise RestconfError(405, "operation-not-supported", "read-only in simulator")
-                    return JSONResponse(dev.oc_interfaces())
-                if sub.startswith("openconfig-system:system") or sub.startswith("openconfig-platform:components"):
-                    if request.method != "GET":
-                        raise RestconfError(405, "operation-not-supported", "read-only")
-                    return JSONResponse(dev.oc_system())
-                for prefix, fn in (("openconfig-lacp:lacp", dev.oc_lacp), ("openconfig-mclag:mclag", dev.oc_mclag),
-                                   ("openconfig-network-instance:network-instances", dev.oc_network_instances)):
+                writable = openconfig.parse_restconf(sub)
+                if writable:
+                    root, elems = writable
+                    if request.method == "GET":
+                        return JSONResponse(dev.oc_get(root, elems), media_type="application/yang-data+json")
+                    return Response(status_code=dev.oc_write(request.method, root, elems, await json_body(request)))
+                for prefix, fn in (("openconfig-system:system", dev.oc_system), ("openconfig-platform:components", dev.oc_system),
+                                   ("openconfig-lacp:lacp", dev.oc_lacp), ("openconfig-mclag:mclag", dev.oc_mclag),
+                                   ("openconfig-lldp:lldp", dev.oc_lldp)):
                     if sub.startswith(prefix):
                         if request.method != "GET":
                             raise RestconfError(405, "operation-not-supported", "read-only")
                         return JSONResponse(fn())
-                if sub.startswith("openconfig-lldp:lldp"):
-                    if request.method != "GET":
-                        raise RestconfError(405, "operation-not-supported", "read-only")
-                    return JSONResponse(dev.oc_lldp())
                 tgt = dev.parse_path(sub)
                 if request.method == "GET":
                     return JSONResponse(dev.get(tgt), media_type="application/yang-data+json")
-                body = None
-                if request.method != "DELETE":
-                    raw_body = await request.body()
-                    if raw_body:
-                        try:
-                            body = await request.json()
-                        except ValueError:
-                            raise RestconfError(400, "malformed-message", "invalid JSON") from None
-                status = dev.write(request.method, tgt, body)
+                status = dev.write(request.method, tgt, await json_body(request))
                 return Response(status_code=status)
             except RestconfError as e:
                 return e.response()

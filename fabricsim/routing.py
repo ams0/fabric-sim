@@ -11,9 +11,13 @@ Configuration comes from CONFIG_DB tables (as written by SONiC's mgmt framework)
                                        means BGP unnumbered on that routed port
 * ``BGP_NEIGHBOR_AF|<vrf>|<nbr>|<afi_safi>`` ``admin_status`` (``true`` activates the AF;
                                        ipv4_unicast is on unless set to ``false``),
-                                       ``route_reflector_client``
+                                       ``route_reflector_client``, ``as_override``,
+                                       ``route_map_in`` / ``route_map_out``
 * ``BGP_GLOBALS_AF_NETWORK|<vrf>|ipv4_unicast|<prefix>`` network statements
-* ``ROUTE_REDISTRIBUTE|<vrf>|<connected|static>|bgp|ipv4`` redistribution
+* ``ROUTE_REDISTRIBUTE|<vrf>|<connected|static>|bgp|ipv4`` redistribution,
+                                       optionally filtered by ``route_map``
+
+Route maps are evaluated by ``fabricsim/policy.py``.
 
 Model and simplifications:
 
@@ -21,7 +25,8 @@ Model and simplifications:
   ASNs), the transport works (directly connected L2 domain, or for iBGP / ebgp-multihop a
   route to the peer), and neither side is admin down. Otherwise the session reports why.
 * Path-vector propagation with AS-path loop prevention, iBGP split horizon and route
-  reflection; best path = shortest AS path, equal paths kept for ECMP up to the
+  reflection; best path = highest local preference, then shortest AS path, then lowest MED
+  (between paths from the same neighbouring AS); equal paths are kept for ECMP up to the
   configured maximum (default 64, like SONiC's FRR template).
 * Advertised next hop is always the advertising router's session address
   ("next-hop-self" everywhere); recursive next hops are resolved in the data plane.
@@ -35,8 +40,10 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
+
+from .policy import DEFAULT_LOCAL_PREF, apply_route_maps, as_list
 
 if TYPE_CHECKING:
     from .fabric import FabricModel, L3If
@@ -67,6 +74,13 @@ class Session:
     unnumbered: bool = False
     rr_client: bool = False         # we treat the peer as a route-reflector client
     received: dict[str, int] = field(default_factory=dict)
+    router_asn: int | None = None   # the VRF's own AS (local_asn is the neighbor's local-as, if set)
+    replace_as: bool = False        # local-as replace-as: hide the VRF's own AS from the peer
+    no_prepend: bool = False        # local-as no-prepend: don't add local-as to received paths
+    af_cfg: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def route_maps(self, af: str, direction: str) -> list[str]:
+        return as_list(self.af_cfg.get(af, {}).get(f"route_map_{direction}"))
 
     def as_dict(self) -> dict[str, Any]:
         return {"device": self.device, "vrf": self.vrf, "neighbor": self.neighbor, "peer": self.peer,
@@ -102,11 +116,78 @@ class Route:
     from_peer: str | None = None  # device we learned it from
     from_ibgp: bool = False
     origin: str | None = None
+    local_pref: int = DEFAULT_LOCAL_PREF
+    med: int = 0
+    communities: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {"prefix": str(self.prefix), "protocol": {"C": "connected", "S": "static", "B": "bgp"}[self.proto],
                 "nexthops": [nh.label() for nh in self.nexthops], "as_path": list(self.as_path),
-                "learned_from": self.from_peer, "origin": self.origin}
+                "learned_from": self.from_peer, "origin": self.origin, "local_pref": self.local_pref,
+                "med": self.med, "communities": list(self.communities)}
+
+
+@dataclass(frozen=True)
+class EvpnRoute:
+    """A type-3 (``prefix`` is None) or type-5 route."""
+    vni: str
+    prefix: Any
+    vtep: str
+    origin: str
+    proto: str = "B"
+    as_path: tuple[int, ...] = ()
+    local_pref: int = DEFAULT_LOCAL_PREF
+    med: int = 0
+    communities: tuple[str, ...] = ()
+
+    @property
+    def key(self) -> tuple:
+        return self.vni, self.prefix, self.origin
+
+
+def preference(r: Any) -> tuple[int, int]:
+    """Sort key of the BGP decision process (lower is better)."""
+    return -r.local_pref, len(r.as_path)
+
+
+def best_paths(cands: list[Any]) -> list[Any]:
+    top = min(preference(c) for c in cands)
+    equal = [c for c in cands if preference(c) == top]
+    return [c for c in equal if not any(o.as_path[:1] == c.as_path[:1] and o.med < c.med for o in equal)]
+
+
+def _sub_interface(db: dict, port: str, vlan: int) -> str:
+    """The sub-interface of ``port`` with this 802.1Q tag."""
+    from .devices.sonic import sub_interface_vlan
+    return next((n for n, f in db.get("VLAN_SUB_INTERFACE", {}).items() if "|" not in n
+                 and n.partition(".")[0] == port and sub_interface_vlan(n, f) == vlan), f"{port} VLAN {vlan}")
+
+
+def advertise(sender_db: dict, out: Session, r: Any, af: str, vrf: str) -> tuple[Any, str | None]:
+    """``r`` as sent over the sender's session ``out``: (route, None), or (None, reason) when it is not sent."""
+    if "no-advertise" in r.communities or ("no-export" in r.communities and not out.ibgp):
+        return None, "carries the no-advertise / no-export community"
+    sent, why = apply_route_maps(sender_db, out.route_maps(af, "out"), r, vrf)
+    if sent is None or out.ibgp:
+        return sent, why
+    path = sent.as_path
+    if _t(out.af_cfg.get(af, {}), "as_override"):
+        path = tuple(out.router_asn or 0 if a == out.remote_asn else a for a in path)
+    own = (out.local_asn or 0,)
+    if out.local_asn != out.router_asn and not out.replace_as:
+        own += (out.router_asn or 0,)
+    learned = getattr(r, "from_peer", None) is not None
+    med = 0 if learned and sent.med == r.med else sent.med  # a learned MED is not passed on to another AS
+    return replace(sent, as_path=own + path, local_pref=DEFAULT_LOCAL_PREF, med=med), None
+
+
+def accept(recv_db: dict, s: Session, r: Any, af: str, vrf: str) -> tuple[Any, str | None]:
+    """``r`` as accepted by the receiver over its session ``s``; (None, None) for an AS-path loop."""
+    if not s.ibgp and (s.local_asn in r.as_path or s.router_asn in r.as_path):
+        return None, None
+    if s.local_asn != s.router_asn and not s.no_prepend and not s.ibgp:
+        r = replace(r, as_path=(s.local_asn or 0,) + r.as_path)
+    return apply_route_maps(recv_db, s.route_maps(af, "in"), r, vrf)
 
 
 class ControlPlane:
@@ -118,6 +199,23 @@ class ControlPlane:
         self.remote_vteps: dict[str, dict[str, list[tuple[str, str]]]] = {}
         self.evpn_received: dict[str, int] = {}
         self.speakers: set[tuple[str, str]] = set()
+        self.filtered: list[dict[str, Any]] = []  # routes dropped by policy, with the reason
+
+    def note_filtered(self, dev: str, vrf: str, af: str, prefix: Any, direction: str, peer: str | None,
+                      reason: str | None) -> None:
+        if reason:
+            entry = {"device": dev, "vrf": vrf, "afi_safi": af, "prefix": str(prefix) if prefix is not None else None,
+                     "direction": direction, "peer": peer, "reason": reason}
+            if entry not in self.filtered:
+                self.filtered.append(entry)
+
+    def filter_hint(self, vrf: str, dst: Any) -> str:
+        """Why policy may have removed the route to ``dst`` (for traces)."""
+        for f in self.filtered:
+            if f["vrf"] == vrf and f["prefix"] and dst in ipaddress.ip_network(f["prefix"]):
+                where = {"in": f"from {f['peer']}", "out": f"to {f['peer']}"}.get(f["direction"], f["direction"])
+                return f"; {f['prefix']} was filtered on {f['device']} ({where}: {f['reason']})"
+        return ""
 
     def speaks(self, dev: str, vrf: str | None) -> bool:
         return (dev, vrf or "default") in self.speakers
@@ -137,6 +235,7 @@ class ControlPlane:
                     for (d, vrf), routes in self.rib.items() if d == dev},
             "remote_vteps": {vni: [{"device": o, "vtep": v} for o, v in lst]
                              for vni, lst in self.remote_vteps.get(dev, {}).items()},
+            "filtered": [f for f in self.filtered if f["device"] == dev],
         }
 
 
@@ -152,6 +251,8 @@ def _asn(v: Any) -> int | None:
 
 
 def compute(m: "FabricModel") -> ControlPlane:
+    from .devices.sonic import sub_interface_vlan
+
     cp = ControlPlane()
     switches = {sw.name: sw for sw in m._switches()}
     for name, sw in switches.items():
@@ -197,12 +298,20 @@ def compute(m: "FabricModel") -> ControlPlane:
                     net = ipaddress.ip_network(parts[2])
                 except ValueError:
                     continue
+                if _t(db.get("BGP_GLOBALS", {}).get(vrf, {}), "network_import_check") and str(net) not in local:
+                    continue  # the network is not in the routing table
                 out[str(net)] = Route(net, "B", (), origin=dev)
-        redist = {k.split("|")[1] for k in db.get("ROUTE_REDISTRIBUTE", {})
+        redist = {k.split("|")[1]: f for k, f in db.get("ROUTE_REDISTRIBUTE", {}).items()
                   if k.split("|")[0] == vrf and k.split("|")[2:3] == ["bgp"]}
         for p, r in local.items():
-            if (r.proto == "C" and "connected" in redist) or (r.proto == "S" and "static" in redist):
-                out[p] = Route(r.prefix, "B", (), origin=dev)
+            source = {"C": "connected", "S": "static"}[r.proto]
+            if source not in redist:
+                continue
+            sent, why = apply_route_maps(db, redist[source].get("route_map"), r, vrf)
+            if sent is None:
+                cp.note_filtered(dev, vrf, "ipv4_unicast", r.prefix, f"redistribute {source}", None, why)
+                continue
+            out[p] = replace(sent, proto="B", nexthops=(), origin=dev)
         return out
 
     def owner_of(ip: str, vrf: str) -> "L3If | None":
@@ -243,7 +352,9 @@ def compute(m: "FabricModel") -> ControlPlane:
                 if g is None:
                     s.reason = f"no BGP instance (BGP_GLOBALS|{vrf})"
                     continue
-                s.local_asn = _asn(g.get("local_asn"))
+                s.router_asn = _asn(g.get("local_asn"))
+                s.local_asn = _asn(f.get("local_asn")) or s.router_asn
+                s.replace_as, s.no_prepend = _t(f, "local_as_replace_as"), _t(f, "local_as_no_prepend")
                 if str(f.get("admin_status", "up")).lower() in ("down", "false"):
                     s.state, s.reason = "Idle (Admin)", "neighbor is shut down"
                     continue
@@ -254,18 +365,24 @@ def compute(m: "FabricModel") -> ControlPlane:
                     != "false" else set()
                 if _t(af_cfg.get("l2vpn_evpn", {}), "admin_status"):
                     my_afs.add("l2vpn_evpn")
-                s.rr_client = any(_t(v, "route_reflector_client") for v in af_cfg.values())
+                s.af_cfg = af_cfg
+                s.rr_client = any(_t(v, "route_reflector_client") for v in (f, *af_cfg.values()))
                 peer_if: Any = None
-                if nbr in sw.port_names:  # BGP unnumbered
+                port, _, sub = nbr.partition(".")
+                if port in sw.port_names:  # BGP unnumbered
                     s.unnumbered = True
-                    if not any(k.split("|")[0] == nbr for k in db.get("INTERFACE", {})):
-                        s.state, s.reason = "Idle", f"{nbr} is not a routed interface (add INTERFACE|{nbr})"
+                    table = "VLAN_SUB_INTERFACE" if sub else "INTERFACE"
+                    if not any(k.split("|")[0] == nbr for k in db.get(table, {})):
+                        s.state, s.reason = "Idle", f"{nbr} is not a routed interface (add {table}|{nbr})"
                         continue
-                    peer = m.sim.peer(name, nbr)
-                    if peer is None or not sw.port_oper_up(nbr) or peer[0] not in switches:
+                    peer = m.sim.peer(name, port)
+                    if peer is None or not sw.port_oper_up(port) or peer[0] not in switches:
                         s.state, s.reason = "Active", f"{nbr} has no link to a switch (link down?)"
                         continue
                     s.peer, s.peer_key = peer
+                    if sub:
+                        s.peer_key = _sub_interface(switches[s.peer].config_db, s.peer_key,
+                                                    sub_interface_vlan(nbr, db["VLAN_SUB_INTERFACE"].get(nbr, {})))
                     pdb = switches[s.peer].config_db
                     if f"{vrf}|{s.peer_key}" not in pdb.get("BGP_NEIGHBOR", {}):
                         s.state, s.reason = "Active", f"{s.peer} has no neighbor on {s.peer_key}"
@@ -279,7 +396,12 @@ def compute(m: "FabricModel") -> ControlPlane:
                     s.peer = peer_if.device
                     pdb = switches[s.peer].config_db
                     mine = [i for i in ifs_by_dev.get(name, []) if vrf_of(i) == vrf and not i.meta.get("unnumbered")]
-                    rev = [i for i in mine if f"{vrf}|{i.ip.ip}" in pdb.get("BGP_NEIGHBOR", {})]
+                    source = f.get("local_addr")  # update-source
+                    if source and not any(str(i.ip.ip) == source for i in mine):
+                        s.state, s.reason = "Idle", f"local address {source} is not configured in VRF {vrf}"
+                        continue
+                    rev = [i for i in mine if f"{vrf}|{i.ip.ip}" in pdb.get("BGP_NEIGHBOR", {})
+                           and (not source or str(i.ip.ip) == source)]
                     if not rev:
                         s.state, s.reason = "Active", f"{s.peer} has no neighbor pointing to {name}"
                         continue
@@ -288,7 +410,7 @@ def compute(m: "FabricModel") -> ControlPlane:
                     direct = any(nbr_ip_in(i, nbr) and m.uf.find(i.meta["node"]) == m.uf.find(peer_if.meta["node"])
                                  for i in mine)
                     if not direct:
-                        multihop = _t(f, "ebgp_multihop") or want == "internal" or \
+                        multihop = _t(f, "ebgp_multihop") or _t(f, "disable_ebgp_connected_route_check") or want == "internal" or \
                             _asn(want) == s.local_asn
                         if not multihop:
                             s.state, s.reason = "Active", f"{nbr} is not directly connected (set ebgp_multihop)"
@@ -300,8 +422,8 @@ def compute(m: "FabricModel") -> ControlPlane:
                 if pg is None:
                     s.state, s.reason = "Active", f"{s.peer} has no BGP instance in VRF {vrf}"
                     continue
-                s.remote_asn = _asn(pg.get("local_asn"))
                 pf = pdb["BGP_NEIGHBOR"][f"{vrf}|{s.peer_key}"]
+                s.remote_asn = _asn(pf.get("local_asn")) or _asn(pg.get("local_asn"))
                 if str(pf.get("admin_status", "up")).lower() in ("down", "false"):
                     s.state, s.reason = "Active", f"{s.peer} has the session shut down"
                     continue
@@ -338,6 +460,7 @@ def compute(m: "FabricModel") -> ControlPlane:
 
     # ---- propagation ----------------------------------------------------------
     def propagate(sessions: list[Session]) -> None:
+        cp.filtered = []
         local = {(d, v): local_routes(d, v) for d, v in cp.speakers}
         orig = {(d, v): originated(d, v, local[(d, v)]) for d, v in cp.speakers}
         # bgp table: (dev, vrf) -> prefix -> list[Route] (candidates)
@@ -347,6 +470,7 @@ def compute(m: "FabricModel") -> ControlPlane:
         by_pair = {(s.device, s.peer, s.vrf): s for s in est}
         for _ in range(len(switches) * 2 + 4):
             changed = False
+            dropped: list[tuple] = []
             incoming: dict[tuple[str, str], dict[str, list[Route]]] = {
                 k: {p: [r] for p, r in o.items()} for k, o in orig.items()}
             for s in est:
@@ -362,13 +486,18 @@ def compute(m: "FabricModel") -> ControlPlane:
                         if rev.ibgp and r.from_ibgp and not (rev.rr_client or by_pair.get(
                                 (sender, r.from_peer, s.vrf), Session("", "", "")).rr_client):
                             continue
-                        path = r.as_path if rev.ibgp else (rev.local_asn or 0,) + r.as_path
-                        if not s.ibgp and s.local_asn in path:
+                        sent, why = advertise(switches[sender].config_db, rev, r, "ipv4_unicast", s.vrf)
+                        if sent is None:
+                            dropped.append((sender, s.vrf, "ipv4_unicast", r.prefix, "out", recv, why))
                             continue
                         nh = NextHop("iface", iface=s.neighbor, device=sender) if s.unnumbered \
                             else NextHop("ip", ip=s.neighbor, device=sender)
-                        incoming.setdefault((recv, s.vrf), {}).setdefault(p, []).append(
-                            Route(r.prefix, "B", (nh,), path, sender, s.ibgp, r.origin))
+                        got, why = accept(switches[recv].config_db, s, replace(
+                            sent, nexthops=(nh,), from_peer=sender, from_ibgp=s.ibgp), "ipv4_unicast", s.vrf)
+                        if got is None:
+                            dropped.append((recv, s.vrf, "ipv4_unicast", r.prefix, "in", sender, why))
+                            continue
+                        incoming.setdefault((recv, s.vrf), {}).setdefault(p, []).append(got)
             new_best: dict[tuple[str, str], dict[str, list[Route]]] = {}
             for key, table in incoming.items():
                 nb: dict[str, list[Route]] = {}
@@ -376,8 +505,7 @@ def compute(m: "FabricModel") -> ControlPlane:
                     if p in orig.get(key, {}):
                         nb[p] = [orig[key][p]]
                         continue
-                    shortest = min(len(c.as_path) for c in cands)
-                    best = sorted((c for c in cands if len(c.as_path) == shortest), key=lambda c: (c.from_peer or ""))
+                    best = sorted(best_paths(cands), key=lambda c: (c.from_peer or ""))
                     limit = max_paths(key[0], key[1], best[0].from_ibgp)
                     nb[p] = best[:limit]
                 new_best[key] = nb
@@ -385,6 +513,8 @@ def compute(m: "FabricModel") -> ControlPlane:
                 best_b, changed = new_best, True
             if not changed:
                 break
+        for d in dropped:
+            cp.note_filtered(*d)
         # install: local (C/S) beats BGP
         for key in cp.speakers:
             rib = dict(local[key])
@@ -396,7 +526,7 @@ def compute(m: "FabricModel") -> ControlPlane:
                     continue
                 nhs = tuple(dict.fromkeys(nh for c in learned for nh in c.nexthops))
                 c0 = learned[0]
-                rib[p] = Route(c0.prefix, "B", nhs, c0.as_path, c0.from_peer, c0.from_ibgp, c0.origin)
+                rib[p] = replace(c0, nexthops=nhs)
             cp.rib[key] = rib
         for s in est:
             s.received["ipv4_unicast"] = sum(1 for r in cp.rib.get((s.device, s.vrf), {}).values()
@@ -418,77 +548,105 @@ def compute(m: "FabricModel") -> ControlPlane:
 
 
 def _evpn(cp: ControlPlane, m: "FabricModel", switches: dict, sessions: list[Session], reachable) -> None:
-    from .devices.sonic import VLAN_RE
-
     est = [s for s in sessions if s.state == "Established" and "l2vpn_evpn" in s.afs]
     if not est:
         return
-    # originate
-    t3: dict[str, set[tuple]] = {}   # device -> {(vni, vtep, origin, as_path)}
-    t5: dict[str, set[tuple]] = {}   # device -> {(l3vni, prefix, vtep, origin, as_path)}
-    vteps: dict[str, str] = {}
+    tables = _evpn_originate(cp, switches)
+    _evpn_propagate(cp, switches, est, tables)
+    for dev in sorted(tables):
+        learned = sorted((r for r in tables[dev].values() if r.origin != dev and reachable(dev, "default", r.vtep)),
+                         key=lambda r: (r.origin, r.vni, str(r.prefix)))
+        for r in learned:
+            if r.prefix is None:
+                cp.remote_vteps.setdefault(dev, {}).setdefault(r.vni, []).append((r.origin, r.vtep))
+        _install_type5(cp, dev, switches[dev].config_db, [r for r in learned if r.prefix is not None])
+    for s in est:
+        s.received["l2vpn_evpn"] = sum(1 for r in tables.get(s.device, {}).values() if r.origin != s.device)
+
+
+def _evpn_originate(cp: ControlPlane, switches: dict) -> dict[str, dict[tuple, EvpnRoute]]:
+    """Type-3 routes for every mapped VNI, and type-5 routes for the prefixes of VRFs with an L3VNI."""
+    from .devices.sonic import VLAN_RE
+
+    tables: dict[str, dict[tuple, EvpnRoute]] = {}
+
+    def add(name: str, r: EvpnRoute) -> None:
+        tables.setdefault(name, {})[r.key] = r
+
     for name, sw in switches.items():
         db = sw.config_db
         tun = next(iter(db.get("VXLAN_TUNNEL", {}).values()), None)
         if not tun or not db.get("VXLAN_EVPN_NVO") or (name, "default") not in cp.speakers:
             continue
-        vteps[name] = str(tun.get("src_ip"))
+        vtep = str(tun.get("src_ip"))
         if _t(db.get("BGP_GLOBALS_AF", {}).get("default|l2vpn_evpn", {}), "advertise-all-vni"):
             for f in db.get("VXLAN_TUNNEL_MAP", {}).values():
                 if VLAN_RE.match(str(f.get("vlan", ""))):
-                    t3.setdefault(name, set()).add((str(f.get("vni")), vteps[name], name, ()))
+                    add(name, EvpnRoute(str(f.get("vni")), None, vtep, name))
         for vrf, vf in db.get("VRF", {}).items():
-            if vf.get("vni") and _t(db.get("BGP_GLOBALS_AF", {}).get(f"{vrf}|l2vpn_evpn", {}), "advertise-ipv4-unicast"):
-                for r in cp.rib.get((name, vrf), {}).values():
-                    if r.proto in ("C", "S"):
-                        t5.setdefault(name, set()).add((str(vf["vni"]), str(r.prefix), vteps[name], name, ()))
+            af = db.get("BGP_GLOBALS_AF", {}).get(f"{vrf}|l2vpn_evpn", {})
+            if not vf.get("vni") or not _t(af, "advertise-ipv4-unicast"):
+                continue
+            for r in cp.rib.get((name, vrf), {}).values():
+                if r.proto not in ("C", "S"):
+                    continue
+                sent, why = apply_route_maps(db, af.get("advertise-ipv4-unicast-route-map"), r, vrf)
+                if sent is None:
+                    cp.note_filtered(name, vrf, "l2vpn_evpn", r.prefix, "advertise type-5", None, why)
+                    continue
+                add(name, EvpnRoute(str(vf["vni"]), r.prefix, vtep, name, "B", sent.as_path, sent.local_pref, sent.med,
+                                    sent.communities))
+    return tables
+
+
+def _evpn_propagate(cp: ControlPlane, switches: dict, est: list[Session],
+                    tables: dict[str, dict[tuple, EvpnRoute]]) -> None:
+    """Flood EVPN routes over the sessions, keeping the best path per (VNI, prefix, origin)."""
     by_pair = {(s.device, s.peer): s for s in est}
-    for table in (t3, t5):
-        for _ in range(len(switches) * 2 + 4):
-            changed = False
-            snapshot = {k: set(v) for k, v in table.items()}
-            for s in est:
-                rev = by_pair.get((s.peer, s.device))
-                if rev is None:
+    dropped: list[tuple] = []
+    for _ in range(len(switches) * 2 + 4):
+        changed, dropped = False, []
+        snapshot = {k: dict(v) for k, v in tables.items()}
+        for s in est:
+            rev = by_pair.get((s.peer, s.device))
+            if rev is None:
+                continue
+            for key, route in snapshot.get(s.peer, {}).items():
+                if route.origin == s.device:
                     continue
-                for route in snapshot.get(s.peer, set()):
-                    *key, origin, path = route
-                    if origin == s.device:
-                        continue
-                    newpath = path if rev.ibgp else (rev.local_asn or 0,) + tuple(path)
-                    if not s.ibgp and s.local_asn in newpath:
-                        continue
-                    if any(tuple(x[:-1]) == tuple(key) + (origin,) for x in table.get(s.device, set())):
-                        continue
-                    table.setdefault(s.device, set()).add(tuple(key) + (origin, newpath))
+                sent, why = advertise(switches[s.peer].config_db, rev, route, "l2vpn_evpn", "default")
+                if sent is None:
+                    dropped.append((s.peer, route, "out", s.device, why))
+                    continue
+                got, why = accept(switches[s.device].config_db, s, sent, "l2vpn_evpn", "default")
+                if got is None:
+                    dropped.append((s.device, route, "in", s.peer, why))
+                    continue
+                mine = tables.setdefault(s.device, {})
+                if key not in mine or preference(got) < preference(mine[key]):
+                    mine[key] = got
                     changed = True
-            if not changed:
-                break
-    for dev, routes in t3.items():
-        for vni, vtep, origin, _p in routes:
-            if origin != dev and reachable(dev, "default", vtep):
-                cp.remote_vteps.setdefault(dev, {}).setdefault(vni, [])
-                if (origin, vtep) not in cp.remote_vteps[dev][vni]:
-                    cp.remote_vteps[dev][vni].append((origin, vtep))
-    for dev, routes in t5.items():
-        vrfs = {str(f.get("vni")): v for v, f in switches[dev].config_db.get("VRF", {}).items() if f.get("vni")}
-        for l3vni, prefix, vtep, origin, path in routes:
-            vrf = vrfs.get(l3vni)
-            if origin == dev or vrf is None or (dev, vrf) not in cp.speakers or not reachable(dev, "default", vtep):
-                continue
-            rib = cp.rib.setdefault((dev, vrf), {})
-            if prefix in rib and rib[prefix].proto in ("C", "S"):
-                continue
-            nh = NextHop("vxlan", device=origin, vtep=vtep)
-            if prefix in rib and rib[prefix].proto == "B":
-                old = rib[prefix]
-                if len(path) > len(old.as_path):
-                    continue
-                if len(path) == len(old.as_path):
-                    rib[prefix] = Route(old.prefix, "B", tuple(dict.fromkeys(old.nexthops + (nh,))), old.as_path,
-                                        old.from_peer, old.from_ibgp, old.origin)
-                    continue
-            rib[prefix] = Route(ipaddress.ip_network(prefix), "B", (nh,), tuple(path), origin, False, origin)
-    for s in est:
-        s.received["l2vpn_evpn"] = sum(1 for r in t3.get(s.device, set()) | t5.get(s.device, set())
-                                       if r[-2] != s.device)
+        if not changed:
+            break
+    for dev, route, direction, peer, why in dropped:
+        vrf = next((v for v, f in switches[dev].config_db.get("VRF", {}).items() if str(f.get("vni")) == route.vni),
+                   "default")
+        cp.note_filtered(dev, vrf, "l2vpn_evpn", route.prefix, direction, peer, why)
+
+
+def _install_type5(cp: ControlPlane, dev: str, db: dict, routes: list[EvpnRoute]) -> None:
+    vrfs = {str(f.get("vni")): v for v, f in db.get("VRF", {}).items() if f.get("vni")}
+    for r in routes:
+        vrf = vrfs.get(r.vni)
+        if vrf is None or (dev, vrf) not in cp.speakers:
+            continue
+        rib = cp.rib.setdefault((dev, vrf), {})
+        old = rib.get(str(r.prefix))
+        if old is not None and (old.proto in ("C", "S") or preference(old) < preference(r)):
+            continue
+        nh = NextHop("vxlan", device=r.origin, vtep=r.vtep)
+        if old is not None and preference(old) == preference(r):
+            rib[str(r.prefix)] = replace(old, nexthops=tuple(dict.fromkeys(old.nexthops + (nh,))))
+            continue
+        rib[str(r.prefix)] = Route(r.prefix, "B", (nh,), r.as_path, r.origin, False, r.origin, r.local_pref, r.med,
+                                   r.communities)

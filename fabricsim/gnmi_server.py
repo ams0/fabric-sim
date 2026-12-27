@@ -12,8 +12,8 @@ Paths
     /sonic-vlan:sonic-vlan/VLAN/VLAN_LIST[name=Vlan100]/vlanid
     (origin "sonic-vlan", path /sonic-vlan/VLAN/... is accepted too)
 
-* OpenConfig (read-only): ``interfaces`` (with counters), ``lldp``, ``lacp``,
-  ``mclag``, ``system``, e.g.
+* OpenConfig, writable: ``interfaces`` (with counters), ``network-instances``,
+  ``acl`` and ``routing-policy``; read-only: ``lldp``, ``lacp``, ``mclag`` and ``system``, e.g.
   ``/openconfig-interfaces:interfaces/interface[name=Ethernet0]/state/counters``
 
 ``Set`` applies all deletes, replaces and updates of one request to a copy of
@@ -32,18 +32,18 @@ from urllib.parse import quote
 import grpc
 
 from . import gnmi as g
+from .devices import openconfig
 from .devices.sonic import LISTS, MODULE_TABLES, TABLE_LISTS, RestconfError, SonicSwitch
 
 if TYPE_CHECKING:
     from .runtime import Runtime
 
 OC_ROOTS = {
-    "interfaces": ("openconfig-interfaces", "oc_interfaces"),
     "lldp": ("openconfig-lldp", "oc_lldp"),
     "lacp": ("openconfig-lacp", "oc_lacp"),
     "mclag": ("openconfig-mclag", "oc_mclag"),
     "system": ("openconfig-system", "oc_system"),
-    "network-instances": ("openconfig-network-instance", "oc_network_instances"),
+    **{root: (module, "oc_tree") for root, (module, _) in openconfig.MODELS.items()},
 }
 STATUS_FOR_TAG = {"invalid-value": grpc.StatusCode.INVALID_ARGUMENT,
                   "missing-element": grpc.StatusCode.INVALID_ARGUMENT,
@@ -124,25 +124,8 @@ def resolve(origin: str, elems: list[tuple[str, dict[str, str]]]) -> Resolved:
     raise GnmiError(grpc.StatusCode.NOT_FOUND, f"unsupported path root {first!r}")
 
 
-def _navigate(doc: Any, rest: list[tuple[str, dict[str, str]]]) -> Any:
-    cur = doc
-    for name, keys in rest:
-        name = _strip(name)
-        if isinstance(cur, dict):
-            match = next((k for k in cur if _strip(k) == name), None)
-            if match is None:
-                raise GnmiError(grpc.StatusCode.NOT_FOUND, f"{name} not found")
-            cur = cur[match]
-        else:
-            raise GnmiError(grpc.StatusCode.NOT_FOUND, f"{name} not found")
-        if keys:
-            if not isinstance(cur, list):
-                raise GnmiError(grpc.StatusCode.INVALID_ARGUMENT, f"{name} is not a list")
-            found = [x for x in cur if all(str(x.get(k)) == str(v) for k, v in keys.items())]
-            if not found:
-                raise GnmiError(grpc.StatusCode.NOT_FOUND, f"{name}{keys} not found")
-            cur = found[0]
-    return cur
+def _status(e: RestconfError, default: grpc.StatusCode = grpc.StatusCode.INVALID_ARGUMENT) -> grpc.StatusCode:
+    return grpc.StatusCode.NOT_FOUND if e.status == 404 else STATUS_FOR_TAG.get(e.tag, default)
 
 
 class GnmiService:
@@ -168,9 +151,13 @@ class GnmiService:
     def read(self, r: Resolved) -> Any:
         dev = self.dev
         if r.kind == "oc":
-            doc = getattr(dev, OC_ROOTS[r.oc_root][1])()
+            view = getattr(dev, OC_ROOTS[r.oc_root][1])
+            doc = view(r.oc_root) if r.oc_root in openconfig.MODELS else view()
             top = next(iter(doc.values())) if r.oc_root != "system" else doc
-            return _navigate(top, r.oc_rest)
+            try:
+                return openconfig.navigate(top, r.oc_rest)
+            except RestconfError as e:
+                raise GnmiError(_status(e), e.message) from None
         try:
             res = dev.get(r.tgt)
         except RestconfError as e:
@@ -232,7 +219,10 @@ class GnmiService:
     def _value(tv: Any) -> Any:
         kind = tv.WhichOneof("value")
         if kind in ("json_ietf_val", "json_val"):
-            return json.loads(getattr(tv, kind) or b"null")
+            try:
+                return json.loads(getattr(tv, kind) or b"null")
+            except ValueError as e:
+                raise GnmiError(grpc.StatusCode.INVALID_ARGUMENT, f"{kind} is not valid JSON: {e}") from None
         if kind in ("string_val", "int_val", "uint_val", "bool_val", "float_val", "double_val"):
             return getattr(tv, kind)
         raise GnmiError(grpc.StatusCode.UNIMPLEMENTED, f"unsupported value type {kind}")
@@ -240,6 +230,10 @@ class GnmiService:
     @staticmethod
     def _wrap(tgt: dict, value: Any) -> Any:
         lvl = tgt["level"]
+        if lvl in ("leaf", "entry", "list"):  # SONiC clients also send {"VLAN_LIST": [...]} on the list path
+            value = openconfig.schema.unwrap(tgt["leaf"] if lvl == "leaf" else tgt["list"], value)
+        if lvl == "entry" and isinstance(value, list) and len(value) == 1:
+            value = value[0]
         if lvl == "leaf":
             return {tgt["leaf"]: value}
         if lvl == "entry":
@@ -262,6 +256,11 @@ class GnmiService:
                   [(u.path, "PATCH", u.val, "UPDATE") for u in request.update]
             for p, method, val, opname in ops:
                 r = resolve(*_join(pfx, p))
+                if r.kind == "oc" and r.oc_root in openconfig.MODELS:
+                    openconfig.apply_op(db, method, r.oc_root, r.oc_rest, None if val is None else self._value(val),
+                                        missing_ok=True)
+                    resp.response.add(op=g.UPDATE_OP[opname]).path.CopyFrom(p)
+                    continue
                 if r.kind != "sonic":
                     raise GnmiError(grpc.StatusCode.PERMISSION_DENIED, f"{path_to_str(p)} is read-only")
                 body = None if val is None else self._wrap(r.tgt, self._value(val))
@@ -273,8 +272,7 @@ class GnmiService:
             dev.commit(db)
             return resp
         except RestconfError as e:
-            await context.abort(STATUS_FOR_TAG.get(e.tag, grpc.StatusCode.INVALID_ARGUMENT)
-                                if e.status != 404 else grpc.StatusCode.NOT_FOUND, e.message)
+            await context.abort(_status(e), e.message)
         except GnmiError as e:
             await context.abort(e.code, e.message)
 

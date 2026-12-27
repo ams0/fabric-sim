@@ -222,7 +222,7 @@ def build_control_app(target: Simulator | Runtime) -> FastAPI:
         dev_or_404(name)
         cp = rt.sim.control_plane()
         if cp is None:
-            return {"enabled": False, "sessions": [], "rib": {}, "remote_vteps": {}}
+            return {"enabled": False, "sessions": [], "rib": {}, "remote_vteps": {}, "filtered": []}
         return {"enabled": True, **cp.device_view(name)}
 
     @app.post("/sim/links/{lid}/{state}")

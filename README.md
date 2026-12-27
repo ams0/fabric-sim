@@ -235,8 +235,12 @@ Writes are validated as a whole, like SONiC's CVL, and are atomic. Invalid chang
 with a standard `ietf-restconf:errors` body. Examples: a member referencing an unknown port, a VLAN
 deleted while it still has members, a port untagged in two VLANs, a duplicate VNI, a VRF that
 doesn't exist, a LAG member that also has its own VLAN membership, an MCLAG interface without a
-PortChannel, `pfc_enable` outside 0-7, or a buffer profile still in use. Read-only views are
-provided for discovery and state:
+PortChannel, `pfc_enable` outside 0-7, or a buffer profile still in use.
+
+Interfaces, VRFs, BGP, ACLs and routing policy can also be configured with OpenConfig
+(`openconfig-interfaces`, `openconfig-network-instance`, `openconfig-acl`,
+`openconfig-routing-policy`), over RESTCONF and gNMI; see [OpenConfig](docs/openconfig.md). For
+discovery and state:
 * `openconfig-interfaces`: oper status, counters, and PortChannels with their members
 * `openconfig-lldp`: neighbours from the cabling
 * `openconfig-lacp`: per-member sync/collecting state
@@ -251,9 +255,9 @@ provided for discovery and state:
 and `STREAM` in `SAMPLE` or `ON_CHANGE` mode. Encodings are `JSON` and `JSON_IETF`.
 
 Paths use the same SONiC YANG models as RESTCONF, for example
-`/sonic-vlan:sonic-vlan/VLAN/VLAN_LIST[name=Vlan100]/vlanid`. OpenConfig paths are read-only:
-`interfaces` (with synthetic counters that increase while a port is up), `lldp`, `lacp`, `mclag`
-and `system`. A `Set` request applies all its deletes, replaces and updates as one validated
+`/sonic-vlan:sonic-vlan/VLAN/VLAN_LIST[name=Vlan100]/vlanid`. OpenConfig `interfaces` (with
+synthetic counters that increase while a port is up), `network-instances`, `acl` and
+`routing-policy` are writable; `lldp`, `lacp`, `mclag` and `system` are read-only. A `Set` request applies all its deletes, replaces and updates as one validated
 transaction, so they all succeed or none do.
 
 ```python
@@ -395,8 +399,8 @@ Sources and destinations can be `device`, `device:nic` or an IP address.
 * **SRX:** each routing-instance has its own connected and static routes. Zones and ordered
   policies are supported (address-books, address-sets, predefined and custom applications) with
   default deny, plus host-inbound-traffic at zone or interface level. Return traffic is stateful.
-* **SONiC ACLs:** ingress L3 tables on the port or PortChannel where traffic enters, evaluated
-  by priority.
+* **SONiC ACLs:** L3 tables on the port, PortChannel, VLAN or sub-interface where traffic enters
+  (ingress) or leaves (egress), evaluated by priority.
 * **LAG / MCLAG** (`fabricsim/lag.py`) works out what LACP would negotiate. A PortChannel or
   host-bond member is **bundled** when its far end is an LACP aggregator; it is **standby** when
   LACP picked another partner system (for example a bond spanning two switches without MCLAG),
@@ -443,8 +447,10 @@ Sources and destinations can be `device`, `device:nic` or an IP address.
   * **EVPN:** type-3 routes stretch a VNI between two VTEPs only when each learned the other's
     route and the remote VTEP is reachable in the underlay. Type-5 routes carry tenant-VRF
     prefixes between VRFs that share an L3VNI.
+  * **Routing policy:** route maps with prefix, community and AS-path sets, on neighbours,
+    redistribution and type-5 routes. Traces name the policy that filtered a route.
   * **Simplification:** the advertised next hop is always the advertising router (next-hop-self).
-* **Not modelled (yet):** BGP on the SRX, route maps and communities, IPv6 forwarding, MAC/ARP
+* **Not modelled (yet):** BGP on the SRX, IPv6 forwarding, MAC/ARP
   tables, VXLAN underlay QoS.
 
 ## Writing topologies
@@ -518,6 +524,6 @@ every device of a type.
 
 ## Roadmap ideas
 * Junos XML configuration over NETCONF, and TLS for gNMI
-* BGP on the SRX (tenant VRF peering), route maps and communities, BFD
+* BGP on the SRX (tenant VRF peering), BFD
 * InfiniBand (UFM API) for IB backend fabrics, and congestion and PFC-storm simulation
 * A persistent state file, and a UI view for SONiC/SRX configuration diffs

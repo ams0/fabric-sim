@@ -5,9 +5,10 @@
 | Path | |
 |---|---|
 | `fabricsim/simulator.py` | loads a topology: devices and links |
-| `fabricsim/devices/` | `sonic.py` (CONFIG_DB, RESTCONF, CVL), `srx.py` + `junos_config.py` (config tree, RPCs, commit check), `gpu.py` (GPU nodes, hosts, Redfish, agent) |
+| `fabricsim/devices/` | `sonic.py` (CONFIG_DB, RESTCONF, CVL), `openconfig/` (writable OpenConfig, see below), `srx.py` + `junos_config.py` (config tree, RPCs, commit check), `gpu.py` (GPU nodes, hosts, Redfish, agent) |
 | `fabricsim/fabric.py` | the fabric engine: L2 domains, L3 interfaces, routing, ACLs, firewall, NAT, traces |
 | `fabricsim/routing.py` | BGP / EVPN control plane |
+| `fabricsim/policy.py` | route maps: validation and evaluation |
 | `fabricsim/lag.py` | LACP / MCLAG model |
 | `fabricsim/qos.py` | RoCE lossless checks and the QoS template |
 | `fabricsim/netconf.py`, `gnmi_server.py`, `ssh_server.py`, `shells.py`, `terminal.py` | protocol servers and CLIs |
@@ -19,6 +20,15 @@
 | `docs/` | this documentation (`toc.yaml` orders it) |
 | `examples/` | scripts that act as a GPUaaS control plane |
 | `tests/` | pytest suite |
+
+### Adding an OpenConfig node
+
+`fabricsim/devices/openconfig/schema.py` is a small engine; `interfaces.py`, `network_instances.py`,
+`acl.py` and `routing_policy.py` are trees of `Box` (container), `Lst` (list) and `Leaf`. A leaf says how
+to get, set and clear its CONFIG_DB field, and that one definition serves reads, updates, replaces and
+deletes in RESTCONF and gNMI. Containers are written in the order they are declared. Add a node only if
+the engine honours it, or list it under
+[Stored but without effect](openconfig.md#stored-but-without-effect).
 
 ## Setup
 

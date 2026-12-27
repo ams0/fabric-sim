@@ -1,6 +1,7 @@
 """NETCONF (PyEZ, ncclient) and gNMI (pygnmi) against live listeners."""
 
 import asyncio
+import copy
 import socket
 import threading
 import time
@@ -198,3 +199,44 @@ def test_gnmi_subscribe_once_and_stream(live):
                 break
         stream.close()
         assert len(vals) >= 3 and vals[-1] > vals[0]
+
+
+def test_gnmi_openconfig_set_get_delete(live):
+    rt, ports = live
+    vlan = "/openconfig-interfaces:interfaces/interface[name=Vlan320]"
+    port = "/openconfig-interfaces:interfaces/interface[name=Ethernet12]"
+    member = f"{port}/ethernet/switched-vlan/config"
+    with gnmi(ports) as gc:
+        names = {m["name"] for m in gc.capabilities()["supported_models"]}
+        assert {"openconfig-acl", "openconfig-routing-policy"} <= names
+        gc.set(update=[(vlan, {"config": {"name": "Vlan320"}}),
+                       (member, {"openconfig-vlan:config": {"interface-mode": "ACCESS", "access-vlan": 320}}),
+                       (f"{port}/config/description", '"oc"')], encoding="json_ietf")
+        db = rt.sim.devices["leaf1"].config_db
+        assert "Vlan320|Ethernet12" in db["VLAN_MEMBER"] and db["PORT"]["Ethernet12"]["description"] == "oc"
+        got = gc.get(path=[f"{member}/access-vlan"], encoding="json_ietf")
+        assert got["notification"][0]["update"][0]["val"] == 320
+        gc.set(delete=[member, vlan, "/openconfig-interfaces:interfaces/interface[name=Vlan321]"])
+        assert "Vlan320" not in rt.sim.devices["leaf1"].config_db["VLAN"]
+
+
+def test_gnmi_openconfig_errors(live):
+    rt, ports = live
+    before = copy.deepcopy(rt.sim.devices["leaf1"].config_db)
+    good = ("/openconfig-interfaces:interfaces/interface[name=Vlan330]", {"config": {"name": "Vlan330"}})
+    with gnmi(ports) as gc:
+        for path, body, message in (
+                ("/openconfig-interfaces:interfaces/interface[name=Ethernet0]/config", {"tpid": "X"}, "not modelled"),
+                ("/openconfig-interfaces:interfaces/interface[name=Ethernet0]/config/mtu", "{", "not valid JSON"),
+                ("/openconfig-lldp:lldp/config", {"enabled": True}, "read-only")):
+            with pytest.raises(Exception, match=message):
+                gc.set(update=[good, (path, body)], encoding="json_ietf")
+    assert rt.sim.devices["leaf1"].config_db == before
+
+
+def test_gnmi_sonic_list_wrapped_in_its_own_name(live):
+    rt, ports = live
+    with gnmi(ports) as gc:
+        gc.set(update=[("/sonic-vlan:sonic-vlan/VLAN/VLAN_LIST[name=Vlan340]",
+                        {"VLAN_LIST": [{"name": "Vlan340", "vlanid": 340}]})], encoding="json_ietf")
+    assert "Vlan340" in rt.sim.devices["leaf1"].config_db["VLAN"]

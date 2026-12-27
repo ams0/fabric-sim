@@ -50,7 +50,7 @@ Start with the trace's `reason` (click the cell in the UI).
 |---|---|
 | `not reachable at L2 (ARP failed)` | the VLAN is missing on a port or trunk, a cable is unplugged, the VNI isn't stretched (EVPN), the gateway is in another subnet, or the destination is powered off |
 | `NATs X ... but has no proxy-arp entry` | add `set security nat proxy-arp interface <unit> address X/32` |
-| `no route to X in VRF Y` | missing static/BGP route, or the destination subnet isn't advertised (redistribute connected) |
+| `no route to X in VRF Y` | missing static/BGP route, or the destination subnet isn't advertised (redistribute connected). If a route map removed it, the reason ends with `was filtered on <switch>` |
 | `no policy matched A -> B (default deny)` | add a security policy, or this is the isolation you wanted |
 | `ACL T\|R DROP` | a switch ACL; remember ACLs are stateless and replies are checked too |
 | `return path failed: ...` | the reply can't come back: missing return route on a firewall, ECMP across stateful firewalls without SNAT, or an ACL on the reply direction |

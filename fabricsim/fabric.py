@@ -21,8 +21,9 @@ Model (deliberately simplified, but driven only by real device config):
   ordered zone-pair policies (address-book, address-sets, applications),
   default deny, host-inbound-traffic for traffic to the firewall itself.
   Return traffic is allowed statefully (policies are not re-evaluated).
-* **SONiC ACLs**: ingress L3 ACL tables bound to the port where a packet
-  enters the switch, evaluated by rule PRIORITY (no match = forward).
+* **SONiC ACLs**: L3 ACL tables bound to the port, PortChannel, VLAN or sub-interface
+  where a packet enters (ingress) or leaves (egress) a switch, evaluated by rule
+  PRIORITY (no match = forward).
 * NAT (SRX source/destination/static, stateful) and ECMP (flow-hashed) are modelled; MAC
   learning and flooding are not.
 """
@@ -35,7 +36,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .devices.gpu import EndpointDevice
-from .devices.sonic import SonicSwitch, VLAN_RE
+from .devices.sonic import SonicSwitch, VLAN_RE, l3_addresses, sub_interface_vlan
 from .devices.srx import LT_IFNAME, ROOT, SrxFirewall
 from .qos import ROCE_DSCP, ROCE_UDP_PORT, Checks, check_host_nic, check_switch_hop
 from .routing import compute as routing_compute, unnumbered_ip
@@ -142,6 +143,9 @@ class FabricModel:
                         vid = int(vm.group(1))
                         tag = None if f.get("tagging_mode", "untagged") == "untagged" else vid
                         m[tag] = ("vlan", sw.name, vid)
+                    for name, f in db.get("VLAN_SUB_INTERFACE", {}).items():
+                        if "|" not in name and name.partition(".")[0] == src:
+                            m[sub_interface_vlan(name, f)] = ("routed", sw.name, name)
                 self.tag_map[(sw.name, p)] = m
             # VXLAN without a control plane: VLANs mapped to the same VNI share a broadcast domain
             # (idealised). Switches running BGP only join a VNI once EVPN has discovered the peers.
@@ -166,38 +170,33 @@ class FabricModel:
         # switch L3 interfaces
         for sw in self._switches():
             db = sw.config_db
-            for table, kind in (("VLAN_INTERFACE", "svi"), ("INTERFACE", "routed"), ("LOOPBACK_INTERFACE", "loopback"),
-                                ("PORTCHANNEL_INTERFACE", "routed")):
-                entries = db.get(table, {})
-                for key in entries:
-                    parts = key.split("|")
-                    if len(parts) != 2:
+            for table, name, prefix in l3_addresses(db):
+                kind = {"VLAN_INTERFACE": "svi", "LOOPBACK_INTERFACE": "loopback"}.get(table, "routed")
+                fields = db.get(table, {}).get(name, {})
+                admin = db.get("VLAN", {}).get(name, {}) if kind == "svi" else fields
+                if str(admin.get("admin_status", "up")).lower() == "down":
+                    continue  # port and PortChannel state is handled by oper_up
+                if kind == "svi":
+                    vm = VLAN_RE.match(name)
+                    if not vm:
                         continue
-                    name, prefix = parts
-                    vrf = entries.get(name, {}).get("vrf_name")
-                    if kind == "svi":
-                        vm = VLAN_RE.match(name)
-                        if not vm:
-                            continue
-                        node = ("vlan", sw.name, int(vm.group(1)))
-                    elif kind == "routed":
-                        node = ("routed", sw.name, name)
-                    else:
-                        node = ("loopback", sw.name, name)
-                    self.ifs.append(L3If(
-                        id=f"{sw.name}:{name}", device=sw.name, kind=kind, ip=ipaddress.ip_interface(prefix),
-                        domain=self.uf.find(node), vrf=self.vrf_group(sw, vrf),
-                        meta={"vrf_name": vrf or "default", "node": node},
-                    ))
+                    node = ("vlan", sw.name, int(vm.group(1)))
+                else:
+                    node = (kind, sw.name, name)
+                self.ifs.append(L3If(
+                    id=f"{sw.name}:{name}", device=sw.name, kind=kind, ip=ipaddress.ip_interface(prefix),
+                    domain=self.uf.find(node), vrf=self.vrf_group(sw, fields.get("vrf_name")),
+                    meta={"vrf_name": fields.get("vrf_name") or "default", "node": node},
+                ))
 
         # BGP unnumbered: routed ports without an IPv4 address on BGP speakers
         for sw in self._switches():
             if sw.name not in bgp_switches:
                 continue
-            entries = sw.config_db.get("INTERFACE", {})
+            entries = {**sw.config_db.get("INTERFACE", {}), **sw.config_db.get("VLAN_SUB_INTERFACE", {})}
             with_ip = {k.split("|")[0] for k in entries if "|" in k}
             for port in entries:
-                if "|" in port or port in with_ip:
+                if "|" in port or port in with_ip or entries[port].get("admin_status") == "down":
                     continue
                 node = ("routed", sw.name, port)
                 self.ifs.append(L3If(
@@ -356,7 +355,7 @@ class FabricModel:
         node = i.meta.get("node")
         if i.kind != "routed" or not node or node[0] != "routed":
             return True
-        dev, port = node[1], node[2]
+        dev, port = node[1], node[2].partition(".")[0]  # a sub-interface follows its parent
         if port.startswith("PortChannel"):
             return bool(self.lag.groups.get((dev, port), {}).get("oper_up"))
         return self.sim.peer(dev, port) is not None and self.sim.devices[dev].port_oper_up(port)
@@ -409,15 +408,42 @@ class FabricModel:
             raise LookupError(f"{spec} has no IP address configured")
         return cands[0]
 
-    def acl_verdict(self, entry: tuple[str, str], src: Any, dst: Any, proto: str, port: int | None) -> tuple[bool, str | None]:
-        sw = self.sim.devices[entry[0]]
+    def _acl_bindings(self, dev: str, port: str | None, node: Any) -> set[str]:
+        """Names an ACL can be bound to for a packet on ``port`` in segment ``node`` of switch ``dev``."""
+        names = {port} if port else set()
+        if port and self.lag.forwarding(dev, port):
+            names.add(self.lag.group_of(dev, port))
+        if node and len(node) > 2 and node[1] == dev:
+            names.add(f"Vlan{node[2]}" if node[0] == "vlan" else node[2])
+        return names
+
+    def acl_points(self, out_if: L3If, target: L3If) -> list[tuple[str, set[str], str]]:
+        """(switch, interfaces, stage) of every ACL check when ``out_if`` sends to ``target``."""
+        points = []
+        routers = ("svi", "routed")
+        if out_if.kind in routers:
+            points.append((out_if.device, self._acl_bindings(out_if.device, None, out_if.meta["node"]), "egress"))
+        if out_if.entry_port:
+            dev, port = out_if.entry_port
+            points.append((dev, self._acl_bindings(dev, port, out_if.meta["node"]), "ingress"))
+        elif target.kind in routers:
+            points.append((target.device, self._acl_bindings(target.device, None, target.meta["node"]), "ingress"))
+        if target.entry_port:
+            dev, port = target.entry_port
+            names = self._acl_bindings(dev, port, target.meta["node"])
+            points.append((dev, names - (points[0][1] if points and points[0][0::2] == (dev, "egress") else set()),
+                           "egress"))
+        return points
+
+    def acl_verdict(self, dev: str, names: set[str], stage: str, src: Any, dst: Any, proto: str,
+                    port: int | None) -> tuple[bool, str | None]:
+        """First matching rule of each ACL bound to ``names``; any drop wins, no match forwards."""
+        sw = self.sim.devices[dev]
         db = sw.config_db
-        pc = self.lag.group_of(*entry) if self.lag.forwarding(*entry) else None
+        note = None
         for tname, t in db.get("ACL_TABLE", {}).items():
-            bound = _ports_list(t.get("ports"))
-            if entry[1] not in bound and (pc is None or pc not in bound):
-                continue
-            if str(t.get("stage", "ingress")).lower() != "ingress" or t.get("type", "L3") not in ("L3", "L3V6"):
+            bound = sorted(names & set(_ports_list(t.get("ports"))))
+            if not bound or str(t.get("stage", "ingress")).lower() != stage or t.get("type", "L3") not in ("L3", "L3V6"):
                 continue
             rules = []
             for key, r in db.get("ACL_RULE", {}).items():
@@ -425,19 +451,15 @@ class FabricModel:
                 if tbl == tname:
                     rules.append((int(r.get("PRIORITY", 0)), rname, r))
             for _, rname, r in sorted(rules, key=lambda x: -x[0]):
-                if "SRC_IP" in r and src not in ipaddress.ip_network(r["SRC_IP"], strict=False):
-                    continue
-                if "DST_IP" in r and dst not in ipaddress.ip_network(r["DST_IP"], strict=False):
-                    continue
-                if "IP_PROTOCOL" in r and int(r["IP_PROTOCOL"]) != PROTO_NUM.get(proto, -1):
-                    continue
-                if "L4_DST_PORT" in r and (port is None or int(r["L4_DST_PORT"]) != int(port)):
+                if not _acl_rule_matches(r, src, dst, proto, port):
                     continue
                 action = r.get("PACKET_ACTION", "FORWARD")
                 if action == "DROP":
-                    return False, f"{sw.name} ACL {tname}|{rname} DROP on {entry[1]}"
-                return True, f"{sw.name} ACL {tname}|{rname} {action}"
-        return True, None
+                    where = bound[0] + (" (egress)" if stage == "egress" else "")
+                    return False, f"{sw.name} ACL {tname}|{rname} DROP on {where}"
+                note = note or f"{sw.name} ACL {tname}|{rname} {action}"
+                break
+        return True, note
 
     def lpm(self, dst: Any, connected: list[L3If], static: list[tuple[Any, list[str]]]):
         best = None  # (prefixlen, is_connected, payload)
@@ -572,10 +594,10 @@ class Fabric:
                 here = out_if.entry_port[0] if out_if.entry_port else out_if.device
                 cands.sort(key=lambda c: (c.meta.get("node") or (None, None))[1] != here)
                 target = cands[0]
-            if out_if.entry_port:
-                allowed, why = m.acl_verdict(out_if.entry_port, pkt.src, pkt.dst, pkt.proto, pkt.port)
+            for sw_name, names, stage in m.acl_points(out_if, target):
+                allowed, why = m.acl_verdict(sw_name, names, stage, pkt.src, pkt.dst, pkt.proto, pkt.port)
                 if why:
-                    hops.append({"device": out_if.entry_port[0], "action": why})
+                    hops.append({"device": sw_name, "action": why})
                 if not allowed:
                     return False, hops, why, None, None
             hops.append({"device": target.device, "action": f"L2 {out_if.id} -> {target.id}"})
@@ -655,7 +677,8 @@ class Fabric:
                 return ({"device": dev, "action": f"local address in VRF {vrf}"}, i, dst, i, pkt, None)
         r = m.cp.lookup(dev, vrf, dst)
         if r is None:
-            return f"{dev}: no route to {dst} in VRF {vrf} (routing table: connected, static, BGP)"
+            return f"{dev}: no route to {dst} in VRF {vrf} (routing table: connected, static, BGP)" + \
+                m.cp.filter_hint(vrf, dst)
         numbered = [i for i in mine if not i.meta.get("unnumbered")]
         if r.proto == "C":
             outs = [i for i in numbered if dst in i.ip.network]
@@ -878,6 +901,20 @@ def _ecmp(hop: dict[str, Any], labels: list[str], chosen: str | None) -> None:
         if chosen is not None:
             hop["chosen"] = chosen
         hop["action"] += f" [ECMP {len(labels)} paths, flow hashed to {chosen or 'one'}]"
+
+
+def _acl_rule_matches(r: dict[str, Any], src: Any, dst: Any, proto: str, port: int | None) -> bool:
+    for fld, ip in (("SRC_IP", src), ("DST_IP", dst)):
+        if fld in r and ip not in ipaddress.ip_network(r[fld], strict=False):
+            return False
+    if "IP_PROTOCOL" in r and int(r["IP_PROTOCOL"]) != PROTO_NUM.get(proto, -1):
+        return False
+    if "L4_DST_PORT" in r and (port is None or int(r["L4_DST_PORT"]) != int(port)):
+        return False
+    if "L4_DST_PORT_RANGE" in r:
+        lo, _, hi = str(r["L4_DST_PORT_RANGE"]).partition("-")
+        return port is not None and int(lo) <= int(port) <= int(hi)
+    return True
 
 
 def _is_ip(s: Any) -> bool:

@@ -217,6 +217,19 @@ export interface RibRoute {
   as_path: number[]
   learned_from: string | null
   origin: string | null
+  local_pref: number
+  med: number
+  communities: string[]
+}
+
+export interface FilteredRoute {
+  device: string
+  vrf: string
+  afi_safi: string
+  prefix: string | null
+  direction: string
+  peer: string | null
+  reason: string
 }
 
 export interface DeviceRouting {
@@ -224,6 +237,7 @@ export interface DeviceRouting {
   sessions: BgpSession[]
   rib: Record<string, RibRoute[]>
   remote_vteps: Record<string, { device: string; vtep: string }[]>
+  filtered: FilteredRoute[]
 }
 
 export interface PathHop {

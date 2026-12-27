@@ -33,7 +33,7 @@ A broadcast domain is the set of interfaces a frame can reach. It is built from:
 | Source | Interface |
 |---|---|
 | GPU node / host NICs and bonds with an `address` | endpoints, with their gateway and optional VLAN |
-| SONiC `VLAN_INTERFACE`, `INTERFACE`, `PORTCHANNEL_INTERFACE`, `LOOPBACK_INTERFACE` | SVIs, routed ports, loopbacks, each in its VRF |
+| SONiC `VLAN_INTERFACE`, `INTERFACE`, `PORTCHANNEL_INTERFACE`, `LOOPBACK_INTERFACE`, `VLAN_SUB_INTERFACE`, `SAG` | SVIs, routed ports, loopbacks, tagged sub-interfaces, anycast gateways, each in its VRF |
 | SRX `interfaces ... unit N family inet address` | firewall interfaces, each in a zone and routing-instance of its system (root, logical or tenant system) |
 
 Two L3 interfaces can talk directly when they share a domain and a subnet: the equivalent of a
@@ -55,8 +55,8 @@ the one on the nearest switch answers.
 
 ### Policy
 
-- **SONiC ACLs:** ingress L3 tables on the port or PortChannel where a packet enters a switch,
-  evaluated by priority. The first match wins and no match forwards. ACLs are stateless, so
+- **SONiC ACLs:** L3 tables on the port, PortChannel, VLAN or sub-interface where a packet enters
+  (ingress) or leaves (egress) a switch, evaluated by priority. The first match wins and no match forwards. ACLs are stateless, so
   replies are checked too.
 - **SRX zones and policies:** a packet arriving on a unit in zone X and leaving through a unit
   in zone Y needs a permitting policy from X to Y. The first matching policy wins, and otherwise
@@ -83,8 +83,8 @@ the one on the nearest switch answers.
 The walk:
 1. From the source interface, deliver directly if the destination is in its subnet; otherwise
    send to its gateway.
-2. Resolve the next hop in the current L2 domain ("ARP"). Check the ingress ACL on the switch
-   port where the packet enters.
+2. Resolve the next hop in the current L2 domain ("ARP"). Check the egress ACLs of a
+   switch it leaves and the ingress ACLs of a switch it enters.
 3. At a router, look up the route. A switch uses connected, static or BGP routes (VXLAN-
    encapsulating to a remote VTEP when the next hop is a VXLAN tunnel). An SRX applies, in order:
    1. destination NAT;
@@ -149,5 +149,5 @@ plus `lossless` for RoCE. It is the quickest way to assert tenant isolation in a
 
 ## What isn't modelled
 
-See [Limitations](limitations.md): no MAC learning or flooding, no IPv6 forwarding, no BGP on
-the SRX, no route maps.
+See [Limitations](limitations.md): no MAC learning or flooding, no IPv6 forwarding, and no BGP
+on the SRX.

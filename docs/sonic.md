@@ -43,12 +43,15 @@ Multi-key lists use comma-separated keys, e.g. `VLAN_MEMBER_LIST=Vlan100,Etherne
 | `sonic-vlan` | `VLAN_LIST`, `VLAN_MEMBER_LIST` (tagged / untagged) |
 | `sonic-vrf` | `VRF_LIST` (with `vni` for an L3VNI) |
 | `sonic-vlan-interface`, `sonic-interface`, `sonic-loopback-interface` | `*_LIST` and `*_IPADDR_LIST`: SVIs, routed ports, loopbacks |
+| `sonic-vlan-sub-interface` | `VLAN_SUB_INTERFACE_LIST`, `VLAN_SUB_INTERFACE_IPADDR_LIST`: tagged routed sub-interfaces |
+| `sonic-sag` | `SAG_LIST`, `SAG_GLOBAL_LIST`: static anycast gateways |
 | `sonic-vxlan` | `VXLAN_TUNNEL_LIST`, `VXLAN_TUNNEL_MAP_LIST`, `VXLAN_EVPN_NVO_LIST` |
 | `sonic-acl` | `ACL_TABLE_LIST`, `ACL_RULE_LIST` |
 | `sonic-static-route` | `STATIC_ROUTE_LIST` |
 | `sonic-portchannel`, `sonic-portchannel-interface` | `PORTCHANNEL_LIST`, `PORTCHANNEL_MEMBER_LIST`, `PORTCHANNEL_INTERFACE[_IPADDR]_LIST` |
 | `sonic-mclag` | `MCLAG_DOMAIN_LIST` (source_ip, peer_ip, peer_link), `MCLAG_INTERFACE_LIST` |
 | `sonic-bgp-global`, `sonic-bgp-neighbor`, `sonic-route-common` | `BGP_GLOBALS_LIST`, `BGP_GLOBALS_AF_LIST`, `BGP_GLOBALS_AF_NETWORK_LIST`, `BGP_NEIGHBOR_LIST`, `BGP_NEIGHBOR_AF_LIST`, `ROUTE_REDISTRIBUTE_LIST` |
+| `sonic-routing-policy-sets`, `sonic-route-map` | `PREFIX_SET_LIST`, `PREFIX_LIST`, `EXTENDED_PREFIX_LIST`, `COMMUNITY_SET_LIST`, `AS_PATH_SET_LIST`, `ROUTE_MAP_SET_LIST`, `ROUTE_MAP_LIST` |
 | `sonic-port-qos-map`, `sonic-dscp-tc-map`, `sonic-tc-queue-map`, `sonic-tc-priority-group-map` | `PORT_QOS_MAP_LIST` (pfc_enable, maps) and the map lists (CONFIG_DB shape, e.g. `{"name":"AZURE","26":"3"}`) |
 | `sonic-queue`, `sonic-wred-profile`, `sonic-scheduler` | `QUEUE_LIST`, `WRED_PROFILE_LIST` (ecn), `SCHEDULER_LIST` |
 | `sonic-buffer-pool`, `sonic-buffer-profile`, `sonic-buffer-pg`, `sonic-pfcwd` | buffer pools and profiles (`xoff` = lossless), `BUFFER_PG_LIST`, `PFC_WD_LIST` |
@@ -73,15 +76,19 @@ What gets rejected, for example:
 - **BGP:** a neighbour in a VRF without a BGP instance; an `asn` that isn't a number, `external` or
   `internal`; an address family on a neighbour that doesn't exist.
 
-### Read-only OpenConfig views
+### OpenConfig
 
-| Path | |
+Interfaces, network instances, ACLs and routing policy can be **configured** through OpenConfig as
+well; see [OpenConfig](openconfig.md). The other models are read-only views.
+
+| Path | State it shows |
 |---|---|
-| `openconfig-interfaces:interfaces` | oper status, speed, synthetic counters, PortChannels with members |
+| `openconfig-interfaces:interfaces` (writable) | oper status, speed, synthetic counters, PortChannels with members |
 | `openconfig-lldp:lldp` | LLDP neighbours, derived from the cabling |
 | `openconfig-lacp:lacp` | per-member LACP sync / collecting / distributing |
 | `openconfig-mclag:mclag` | MCLAG domain oper status and peer |
-| `openconfig-network-instance:network-instances` | BGP neighbours with session state per VRF, and the routing table (AFT) |
+| `openconfig-network-instance:network-instances` (writable) | BGP neighbours with session state per VRF, and the routing table (AFT) |
+| `openconfig-acl:acl`, `openconfig-routing-policy:routing-policy` (writable) | the configuration only |
 | `openconfig-system:system`, `openconfig-platform:components` | hostname, version, platform |
 
 ### Simulator helpers
@@ -97,7 +104,7 @@ Enable it with `gnmi_port` in the topology. The server speaks insecure gRPC, and
 | RPC | |
 |---|---|
 | `Capabilities` | models and encodings (`JSON`, `JSON_IETF`) |
-| `Get` | any path from the RESTCONF models, plus the OpenConfig views |
+| `Get` | any path from the RESTCONF models, OpenConfig included |
 | `Set` | deletes, replaces and updates applied as **one validated transaction** (all or nothing) |
 | `Subscribe` | `ONCE`, `POLL`, and `STREAM` with `SAMPLE` or `ON_CHANGE` |
 
@@ -112,7 +119,8 @@ with gNMIclient(target=("127.0.0.1", 50052), username="admin", password="YourPaS
     print(gc.get(path=["/openconfig-interfaces:interfaces/interface[name=Ethernet0]/state/counters"]))
 ```
 
-OpenConfig paths are read-only. Interface counters increase while a port is up, so
+`Set` works on the [writable OpenConfig models](openconfig.md) too, mixed with SONiC paths in one
+transaction if you like. Interface counters increase while a port is up, so
 `SAMPLE` subscriptions show movement. The server uses the official `openconfig/gnmi` protos in a
 private descriptor pool, so it never clashes with a client library in the same process.
 
@@ -147,6 +155,13 @@ INTERFACE:                            # routed port; without an address = BGP un
 LOOPBACK_INTERFACE:
   Loopback0: {}
   "Loopback0|10.0.0.11/32": {}
+VLAN_SUB_INTERFACE:                   # 802.1Q tagged routed port
+  Ethernet0.10: {vlan: "10", vrf_name: Vrf-a}
+  "Ethernet0.10|10.8.0.0/31": {}
+SAG:                                  # static anycast gateway: the same address on every leaf
+  "Vlan100|IPv4": {gwip: [10.100.0.1/24]}      # needs a VLAN_INTERFACE|Vlan100 entry
+SAG_GLOBAL:
+  IP: {gwmac: "00:00:00:11:11:11"}
 ```
 
 ### VRFs, static routes, VXLAN
@@ -175,9 +190,10 @@ ACL_RULE:
   "TENANT_A|SSH":    {PRIORITY: "200", SRC_IP: 10.100.0.0/24, IP_PROTOCOL: "6", L4_DST_PORT: "22", PACKET_ACTION: FORWARD}
 ```
 
-Ingress L3 tables apply to the ports (or PortChannels) they're bound to. Rules are evaluated by
+L3 tables apply to traffic entering (`stage: ingress`) or leaving (`stage: egress`) the ports,
+PortChannels, VLANs or sub-interfaces they're bound to. Rules are evaluated by
 priority, highest first; the first match decides, and no match forwards. Match fields are
-`SRC_IP`, `DST_IP`, `IP_PROTOCOL` and `L4_DST_PORT`.
+`SRC_IP`, `DST_IP`, `IP_PROTOCOL`, `L4_DST_PORT` and `L4_DST_PORT_RANGE` (`8000-8080`).
 
 ### PortChannels and MCLAG
 
