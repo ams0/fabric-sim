@@ -7,3 +7,4 @@ dist/
 node_modules/
 fabricsim/ui_dist/
 *.tsbuildinfo
+/site/

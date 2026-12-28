@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "typecheck": "tsc -b"
+    "typecheck": "tsc -b",
+    "docs-site": "node scripts/build-docs-site.mjs"
   },
   "dependencies": {
     "@xterm/addon-fit": "0.10.0",
