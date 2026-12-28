@@ -8,7 +8,7 @@ host ("same IP, different port")::
     ssh -p 2221 ubuntu@127.0.0.1         # GPU node (ubuntu)
     ssh -p 2221 ubuntu@127.0.0.1 nvidia-smi
 
-Interactive sessions get line editing and history; ``ssh host <command>``
+Interactive sessions get line editing, history and tab completion; ``ssh host <command>``
 runs one command. GPU nodes refuse connections while powered off.
 """
 
@@ -77,6 +77,18 @@ async def _handle(process: asyncssh.SSHServerProcess, runtime: "Runtime", device
                 out(str(e))
         process.exit(status)
         return
+
+    def on_tab(line: str, pos: int) -> tuple[str, int] | bool:
+        done = shell.complete(line, pos)
+        if done is None:
+            return False  # rings the bell
+        if done.choices:  # leave the typed line above the list; the editor redraws it after the new prompt
+            choices = shell.format_choices(done.choices, process.get_terminal_size()[0])
+            process.stdout.write(f"{line}\n{choices}\n{shell.prompt()}")
+        return done.line, done.pos
+
+    if process.get_terminal_type():
+        process.channel.register_key("\t", on_tab)
 
     out(shell.banner())
     try:

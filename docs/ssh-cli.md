@@ -19,6 +19,10 @@ ssh -p 2221 ubuntu@localhost nvidia-smi    # one-shot command
   the topology. Only password authentication is supported.
 - **Sessions:** interactive sessions have line editing and history (arrow keys), and `help` or
   `?` lists the commands.
+- **Tab completion:** `Tab` completes commands, options and names from the device's current state: ports,
+  VLANs, VRFs, bonds, hosts, zones. If several fit, it lists them. In Junos configuration mode it follows the
+  edit path and includes uncommitted changes. It covers the commands on this page and the
+  [supported Junos statements](srx.md#supported-configuration); for free values, such as a new VLAN ID, it only beeps.
 - **Powered off:** a powered-off GPU node refuses connections, and open sessions drop when it
   powers off.
 

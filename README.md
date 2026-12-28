@@ -299,7 +299,7 @@ ssh -p 2221 ubuntu@localhost nvidia-smi          # one-shot command
 
 Logins default to the device's API credentials. GPU nodes and hosts use their OS account
 (`ubuntu`/`ubuntu`). Override this per device with `ssh: {username, password}`. Interactive
-sessions have line editing and history. A powered-off GPU node refuses the connection with a
+sessions have line editing, history and tab completion. A powered-off GPU node refuses the connection with a
 reason, the way a real host would stop answering. Only password authentication is supported.
 
 ### SRX: Junos REST API (`root` / `Juniper123`)

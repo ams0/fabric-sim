@@ -22,7 +22,7 @@ import asyncio
 import contextlib
 import json
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from fastapi import WebSocket, WebSocketDisconnect
 
@@ -65,7 +65,7 @@ async def serve_terminal(ws: WebSocket, rt: "Runtime", name: str, cols: int, row
         if port:
             await _ssh_relay(ws, rt, dev, port, cols, rows)
         else:
-            await _local_shell(ws, rt, dev)
+            await _local_shell(ws, rt, dev, cols)
     except WebSocketDisconnect:
         pass
     except Exception as e:  # noqa: BLE001 - report to the user, keep the server alive
@@ -125,9 +125,10 @@ async def _race(*coros: Any) -> None:
 
 
 class LineEditor:
-    """Minimal line discipline for the in-process fallback (echo, backspace, history)."""
+    """Minimal line discipline for the in-process fallback (echo, backspace, history, tab)."""
 
-    def __init__(self) -> None:
+    def __init__(self, on_tab: Callable[[str], tuple[str, str]] | None = None) -> None:
+        self.on_tab = on_tab  # typed line -> (echo text, new line)
         self.buf = ""
         self.history: list[str] = []
         self.hpos = 0
@@ -172,20 +173,32 @@ class LineEditor:
             elif ch == "\x15":  # ctrl-u
                 echo.append("\b \b" * len(self.buf))
                 self.buf = ""
+            elif ch == "\t" and self.on_tab:
+                text, self.buf = self.on_tab(self.buf)
+                echo.append(text)
             elif ch >= " ":
                 self.buf += ch
                 echo.append(ch)
         return "".join(echo), lines
 
 
-async def _local_shell(ws: WebSocket, rt: "Runtime", dev: Any) -> None:
+async def _local_shell(ws: WebSocket, rt: "Runtime", dev: Any, cols: int) -> None:
     if isinstance(dev, EndpointDevice) and not dev.is_operational():
         await ws.send_text(f"{RED}{dev.name} is not running (powered off or installing its OS){RESET}\r\n")
         return
     shell = shell_for(lambda: rt.sim, dev, dev.ssh_username)
     await ws.send_text(f"{DIM}{dev.name} has no SSH listener; using the simulator's built-in console.{RESET}\r\n")
     await ws.send_text(_crlf(shell.banner()) + "\r\n" + _crlf(shell.prompt()))
-    editor = LineEditor()
+
+    def on_tab(line: str) -> tuple[str, str]:
+        done = shell.complete(line, len(line))
+        if done is None:
+            return "\a", line
+        if done.choices:
+            return _crlf(f"\n{shell.format_choices(done.choices, cols)}\n{shell.prompt()}{line}"), line
+        return done.line[len(line):], done.line
+
+    editor = LineEditor(on_tab)
     async for msg in _messages(ws):
         if msg.get("type") != "input":
             continue

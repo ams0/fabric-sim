@@ -15,6 +15,7 @@ import shlex
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
+from . import completion
 from .devices import junos_config as jc
 from .devices.gpu import DEFAULT_NIC_QOS, EndpointDevice, GpuNode, Server
 from .devices.sonic import VLAN_RE, RestconfError, SonicSwitch, l3_addresses
@@ -120,6 +121,16 @@ class Shell:
     def exec(self, cmd: str) -> tuple[str, int]:
         raise NotImplementedError
 
+    def candidates(self, words: list[str]) -> set[str]:
+        """The words that may follow ``words`` on the command line, for tab completion."""
+        raise NotImplementedError
+
+    def complete(self, line: str, pos: int) -> completion.Completion | None:
+        return completion.complete(self, line, pos)
+
+    def format_choices(self, choices: list[str], width: int = 80) -> str:
+        return completion.columns(choices, width)
+
 
 # ==================================================================================
 # SONiC
@@ -127,6 +138,9 @@ class Shell:
 
 class SonicShell(Shell):
     style = "unix"
+
+    def candidates(self, words: list[str]) -> set[str]:
+        return completion.sonic_candidates(self, words)
 
     def banner(self) -> str:
         d: SonicSwitch = self.dev
@@ -564,6 +578,12 @@ class JunosShell(Shell):
             return f"\n{where}\n{self.user}@{host}# "
         return f"{self.user}@{host}> "
 
+    def candidates(self, words: list[str]) -> set[str]:
+        return completion.junos_candidates(self, words)
+
+    def format_choices(self, choices: list[str], width: int = 80) -> str:
+        return "\n".join(["Possible completions:", *(f"  {c}" for c in choices)])
+
     def _rpc(self, name: str, params: dict[str, str] | None = None, body: str = "") -> Any:
         return self.dev.rpc(name, params or {}, body, self.user)
 
@@ -869,6 +889,9 @@ class JunosShell(Shell):
 
 class LinuxShell(Shell):
     style = "unix"
+
+    def candidates(self, words: list[str]) -> set[str]:
+        return completion.linux_candidates(self, words)
 
     def banner(self) -> str:
         ep = self.dev

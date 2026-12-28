@@ -6,6 +6,8 @@ image and the [online demo](https://ams0.github.io/fabric-sim/demo/) have on top
 
 ## Unreleased
 
+- **Tab completion** in the SONiC, Junos and Linux CLIs, over SSH and in the web terminal: commands, options, and names
+  such as ports, VLANs, bonds and zones. See [SSH and the CLIs](ssh-cli.md).
 - **New default topology**: `fabric-sim serve` starts a configured pod of 8 servers with 8× B300, a lossless 800G
   backend that joins all 64 GPUs, a storage server, and a 200G frontend with EVPN multihoming. See [default](examples.md#default). The
   small unconfigured pod that was the default is now [`starter`](examples.md#starter): use `fabric-sim serve starter`
