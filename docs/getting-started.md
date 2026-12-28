@@ -1,5 +1,15 @@
 # Getting started
 
+## Try it online
+
+The [online demo](https://ams0.github.io/fabric-sim/demo/) is the latest `main`, running entirely in your
+browser: the topology designer, device terminals, routing, reachability and traces all work, on any of the
+example topologies. The first visit downloads about 10 MB.
+
+There is no server behind it, so the vendor APIs (RESTCONF, gNMI, Junos REST, NETCONF, Redfish), real SSH and
+the BMC console are not reachable. Changes stay in your tab and are gone when you reload. For everything else,
+install it.
+
 ## Install
 
 You need Python 3.11 or newer. Node.js 20+ is only needed to build the web UI from source.

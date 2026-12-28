@@ -12,12 +12,14 @@ import asyncio
 import contextlib
 import logging
 import socket
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import uvicorn
 from fastapi import FastAPI
 
 from .simulator import Simulator, TopologyError
+
+if TYPE_CHECKING:
+    from .http_server import DeviceServer
 
 log = logging.getLogger("fabricsim")
 
@@ -32,14 +34,6 @@ def day0(spec: dict[str, Any]) -> dict[str, Any]:
         {k: n.get(k) for k in ("name", "address", "gateway", "vlan")}
         for n in spec.get("nics") or [] if isinstance(n, dict)]
     return out
-
-
-class _NoSignalServer(uvicorn.Server):
-    """Device listeners must not steal SIGINT/SIGTERM from the control server."""
-
-    @contextlib.contextmanager
-    def capture_signals(self):  # type: ignore[override]
-        yield
 
 
 class Runtime:
@@ -152,11 +146,11 @@ class Runtime:
                 kind, port = key
                 try:
                     if kind == "http":
+                        from .http_server import http_server
                         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                             s.bind((self.host, port))
-                        server = _NoSignalServer(uvicorn.Config(self._port_app(port), host=self.host, port=port,
-                                                                log_level=self.log_level, lifespan="off"))
+                        server = http_server(self._port_app(port), self.host, port, self.log_level)
                         task = asyncio.get_running_loop().create_task(self._run(server, name))
                         self._listeners[key] = (name, server, task)
                     elif kind == "netconf":
@@ -187,7 +181,7 @@ class Runtime:
             elif kind == "gnmi":
                 await server.stop(0.5)
 
-    async def _run(self, server: uvicorn.Server, name: str) -> None:
+    async def _run(self, server: DeviceServer, name: str) -> None:
         try:
             await server.serve()
         except BaseException as e:  # noqa: BLE001 - uvicorn may sys.exit on bind errors

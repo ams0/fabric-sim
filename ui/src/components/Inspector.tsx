@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { Activity, Cable, Copy, ExternalLink, SquareTerminal, Trash2, X } from 'lucide-react'
+import { IS_DEMO } from '../transport'
 import type { BmcType, Catalog, DeviceSpec, DeviceStatus, LinkStatus, NicRole, NicSpec, TopologySpec } from '../types'
 import { DeviceIcon } from './DeviceNode'
 import { freePorts, interfacesFor, linkEnds, nicSpeedGbps, splitEnd, TYPE_LABEL } from '../topology'
@@ -384,10 +385,14 @@ export function DeviceInspector(p: DeviceProps) {
                 <dd><code>{host}:{live.listening.gnmi}</code> (insecure)</dd>
               </>
             )}
-            <dt>Mounted</dt>
-            <dd>
-              <a href={`/devices/${d.name}/docs`} target="_blank" rel="noreferrer">/devices/{d.name}/docs</a>
-            </dd>
+            {!IS_DEMO && (
+              <>
+                <dt>Mounted</dt>
+                <dd>
+                  <a href={`/devices/${d.name}/docs`} target="_blank" rel="noreferrer">/devices/{d.name}/docs</a>
+                </dd>
+              </>
+            )}
             {live.credentials && (
               <>
                 <dt>{live.type === 'gpu_node' ? 'BMC login' : 'Login'}</dt>
@@ -397,7 +402,7 @@ export function DeviceInspector(p: DeviceProps) {
                 </dd>
               </>
             )}
-            {live.type === 'gpu_node' && (
+            {live.type === 'gpu_node' && !IS_DEMO && (
               <>
                 <dt>BMC console</dt>
                 <dd>

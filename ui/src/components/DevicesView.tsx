@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { ExternalLink, Search, SquareTerminal } from 'lucide-react'
+import { IS_DEMO } from '../transport'
 import type { DeviceType, NicSpec, SimStatus } from '../types'
 import { DeviceIcon } from './DeviceNode'
 import { CopyCmd } from './Inspector'
@@ -36,7 +37,7 @@ export function DevicesView({ status, onOpen, toast, onTerminal }: {
       <div className="page-head">
         <div>
           <h1>Devices</h1>
-          <p className="muted">Every simulated device and how to reach it. Endpoints are on this host; click a row to open it on the canvas.</p>
+          <p className="muted">Every simulated device{IS_DEMO ? '' : ' and how to reach it. Endpoints are on this host'}; click a row to open it on the canvas.</p>
         </div>
         <div className="page-tools">
           <label className="search">
@@ -91,9 +92,9 @@ export function DevicesView({ status, onOpen, toast, onTerminal }: {
                   <td><span className={`spill ${stCls}`}>{stLabel}</span></td>
                   <td className="small">{cabled.length ? `${up}/${cabled.length} up` : '—'}</td>
                   <td onClick={(e) => e.stopPropagation()}>
-                    {d.listening?.ssh ? (
+                    {d.listening?.ssh || d.ssh_port ? (
                       <div className="ssh-cell">
-                        <CopyCmd cmd={`ssh -p ${d.listening.ssh} ${d.ssh?.username ?? 'admin'}@${host}`} toast={toast} />
+                        {d.listening?.ssh && <CopyCmd cmd={`ssh -p ${d.listening.ssh} ${d.ssh?.username ?? 'admin'}@${host}`} toast={toast} />}
                         <button className="icon-btn sm" title={`Open terminal on ${d.name}`} aria-label={`Open terminal on ${d.name}`}
                                 onClick={() => onTerminal(d.name)}><SquareTerminal size={15} /></button>
                       </div>
@@ -104,11 +105,11 @@ export function DevicesView({ status, onOpen, toast, onTerminal }: {
                     {d.listening_port && <span className="api"><span className="tag">HTTP</span><code>:{d.listening_port}</code></span>}
                     {d.listening?.netconf && <span className="api"><span className="tag">NETCONF</span><code>:{d.listening.netconf}</code></span>}
                     {d.listening?.gnmi && <span className="api"><span className="tag">gNMI</span><code>:{d.listening.gnmi}</code></span>}
-                    {d.type === 'gpu_node' && (
+                    {d.type === 'gpu_node' && !IS_DEMO && (
                       <a href={d.listening_port ? `http://${host}:${d.listening_port}/` : `/devices/${d.name}/`} target="_blank"
                          rel="noreferrer" className="api-docs" title={`${d.bmc_label ?? 'BMC'} web console`}>BMC console <ExternalLink size={12} /></a>
                     )}
-                    <a href={`/devices/${d.name}/docs`} target="_blank" rel="noreferrer" className="api-docs">docs <ExternalLink size={12} /></a>
+                    {IS_DEMO ? <span className="muted">—</span> : <a href={`/devices/${d.name}/docs`} target="_blank" rel="noreferrer" className="api-docs">docs <ExternalLink size={12} /></a>}
                     </div>
                   </td>
                   <td className="small">

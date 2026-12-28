@@ -64,6 +64,7 @@ function render(page, sections, prev, next) {
 <header class="site-header">
   <a class="site-name" href="index.html">fabric-sim</a>
   <a href="book-index.html">Handbook</a>
+  <a href="demo/">Demo</a>
   <a href="${REPO}">GitHub</a>
 </header>
 <div class="layout">

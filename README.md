@@ -4,6 +4,9 @@ A simulator of **SONiC switches**, **Juniper SRX firewalls** and **GPU nodes** t
 each device's real management API. Use it to build and test a GPU-as-a-Service control plane
 (tenant onboarding, network isolation, multi-tenancy) without any hardware.
 
+**[Try the online demo](https://ams0.github.io/fabric-sim/demo/)**: the whole simulator running in your
+browser, nothing to install.
+
 Its key feature is the **fabric engine**. After your software programs the devices through their
 APIs, the simulator works out the data plane from that configuration (VLANs, VXLAN VNIs, VRFs,
 routes, ACLs, SRX zones and policies, cabling, link and power state). You can then ask it

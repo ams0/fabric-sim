@@ -1,11 +1,8 @@
 import type { BgpSession, Catalog, DeviceRouting, DocsToc, Example, ExampleSummary, MatrixResult, SimStatus, TopologySpec, TraceResult } from './types'
+import { transport } from './transport'
 
 async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
-  const res = await fetch(url, {
-    method,
-    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  })
+  const res = await transport().request(method, url, body !== undefined ? JSON.stringify(body) : undefined)
   const text = await res.text()
   let data: unknown = undefined
   try {

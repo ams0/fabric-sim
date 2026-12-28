@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { ReactFlowProvider } from '@xyflow/react'
 import { dump as yamlDump, load as yamlLoad } from 'js-yaml'
 import { api } from './api'
+import { IS_DEMO } from './transport'
 import type { Catalog, DeviceSpec, SimStatus, Selection, TopologySpec } from './types'
 import { TopologyCanvas } from './components/TopologyCanvas'
 import { DeviceInspector, EmptyInspector, LinkInspector } from './components/Inspector'
@@ -343,7 +344,7 @@ export default function App() {
             </div>
           </div>
           <ThemeSwitcher pref={theme.pref} onChange={theme.setPref} />
-          <a className="nav-link" href="/docs" target="_blank" rel="noreferrer" title="Interactive OpenAPI docs of the control API"><Braces size={15} /> OpenAPI</a>
+          {!IS_DEMO && <a className="nav-link" href="/docs" target="_blank" rel="noreferrer" title="Interactive OpenAPI docs of the control API"><Braces size={15} /> OpenAPI</a>}
         </div>
       </aside>
 

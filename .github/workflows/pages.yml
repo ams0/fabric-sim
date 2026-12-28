@@ -1,10 +1,10 @@
 name: Documentation site
 
-# Publishes docs/ to GitHub Pages (https://ams0.github.io/fabric-sim/).
+# Publishes docs/ to GitHub Pages (https://ams0.github.io/fabric-sim/) and the online demo to /demo/.
 on:
   push:
     branches: [main]
-    paths: [docs/**, ui/scripts/**, ui/package-lock.json, .github/workflows/pages.yml]
+    paths: [docs/**, fabricsim/**, topologies/**, ui/**, .github/workflows/pages.yml]
   workflow_dispatch:
 
 concurrency:
@@ -35,6 +35,8 @@ jobs:
       - run: npm ci --no-audit --no-fund
         working-directory: ui
       - run: npm run docs-site
+        working-directory: ui
+      - run: npm run demo
         working-directory: ui
       - uses: actions/configure-pages@v6.0.0
       - uses: actions/upload-pages-artifact@v5.0.0

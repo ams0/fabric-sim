@@ -14,6 +14,7 @@
 | `fabricsim/netconf.py`, `gnmi_server.py`, `ssh_server.py`, `shells.py`, `terminal.py` | protocol servers and CLIs |
 | `fabricsim/runtime.py` | hot topology replacement and per-device listeners |
 | `fabricsim/app.py` | the control API (`/sim`) and UI hosting |
+| `fabricsim/browser.py` | runs the control API without a server, for the online demo |
 | `fabricsim/generator.py`, `catalog.py`, `examples.py` | pod generator, hardware catalog, example topologies |
 | `ui/` | React + TypeScript + Vite UI |
 | `topologies/` | example topologies |
@@ -53,6 +54,22 @@ the UI turns them into in-app navigation.
 
 The same pages are published at <https://ams0.github.io/fabric-sim/> by `.github/workflows/pages.yml` when
 `main` changes. To see that site locally, run `(cd ui && npm run docs-site)` and open `site/index.html`.
+
+## Online demo
+
+The same workflow publishes <https://ams0.github.io/fabric-sim/demo/> from `main`. GitHub Pages only serves files,
+so the page runs the simulator itself: `ui/src/demo/worker.ts` loads Python in a web worker
+([Pyodide](https://pyodide.org), from cdn.jsdelivr.net), unpacks `fabricsim/`, `docs/` and `topologies/`, and
+calls the control API through `fabricsim/browser.py`. The UI is the normal one; `ui/src/transport.ts` decides
+whether it talks to the network or to the worker.
+
+- To try it locally, run `(cd ui && npm run demo)`, then `python -m http.server -d site` and open
+  <http://127.0.0.1:8000/demo/>. It does not work from a `file://` URL.
+- The control API must import without `uvicorn`, `asyncssh`, `grpcio` and `protobuf`, which are not loaded in the
+  browser: import those where a listener starts. `tests/test_browser.py` checks this.
+- A new Python dependency of the control API must be in Pyodide, and added to `loadPackage` in `worker.ts`.
+
+## Handbook labs
 
 The [handbook](book-index.md) chapters are `docs/book-*.md`. `tests/test_handbook.py` runs their labs: every
 `bash` and `console` block after a `fabric-sim serve ...` line. It compares the result with the output on the

@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b",
+    "demo": "tsc -b && vite build --mode demo",
     "docs-site": "node scripts/build-docs-site.mjs"
   },
   "dependencies": {

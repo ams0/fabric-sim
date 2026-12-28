@@ -70,6 +70,8 @@ a browser, in both light and dark themes.
   `tests/test_docs.py` checks the TOC, links and heading anchors. The handbook (`docs/book-*.md`) has labs
   that `tests/test_handbook.py` runs; if an output changes, use its `--update`, then recheck the prose. Pushing
   `docs/` to `main` on GitHub also publishes https://ams0.github.io/fabric-sim/.
+- **Online demo** (`/demo/` on that site): the simulator runs in the browser through `fabricsim/browser.py`, so
+  the control API must import without `uvicorn`, `asyncssh`, `grpcio` or `protobuf`. See `docs/development.md`.
 - **gNMI schema:** `gnmi/gnmi.desc` is generated from `gnmi/proto/`; the command is in
   `fabricsim/gnmi/__init__.py`.
 - **Dependencies:** only take versions published at least two weeks ago. UI versions are pinned exactly.

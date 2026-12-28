@@ -3,6 +3,7 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { ChevronDown, ChevronUp, Maximize2, Minimize2, Plus, RotateCw, SquareTerminal, X } from 'lucide-react'
+import { transport } from '../transport'
 import type { DeviceStatus } from '../types'
 import { DeviceIcon } from './DeviceNode'
 
@@ -51,27 +52,18 @@ function TerminalPane({ session, active, onState }: {
     fitRef.current = fit
     try { fit.fit() } catch { /* not visible yet */ }
 
-    const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
-    const url = `${proto}://${window.location.host}/sim/devices/${encodeURIComponent(session.device)}/terminal` +
-      `?cols=${term.cols}&rows=${term.rows}`
-    const ws = new WebSocket(url)
-    ws.binaryType = 'arraybuffer'
     onStateRef.current('connecting')
-    ws.onopen = () => onStateRef.current('open')
-    ws.onmessage = (ev) => {
-      if (typeof ev.data === 'string') term.write(ev.data)
-      else term.write(new Uint8Array(ev.data as ArrayBuffer))
-    }
-    ws.onclose = () => {
-      onStateRef.current('closed')
-      term.write('\r\n\x1b[2m[session ended - press the reconnect button to start a new one]\x1b[0m\r\n')
-    }
-    const sub = term.onData((data) => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', data }))
-    })
-    const sendSize = () => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }))
-    }
+    const channel = transport().connect(
+      `/sim/devices/${encodeURIComponent(session.device)}/terminal?cols=${term.cols}&rows=${term.rows}`, {
+        onOpen: () => onStateRef.current('open'),
+        onMessage: (data) => term.write(data),
+        onClose: () => {
+          onStateRef.current('closed')
+          term.write('\r\n\x1b[2m[session ended - press the reconnect button to start a new one]\x1b[0m\r\n')
+        },
+      })
+    const sub = term.onData((data) => channel.send(JSON.stringify({ type: 'input', data })))
+    const sendSize = () => channel.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }))
     const resize = term.onResize(sendSize)
     const ro = new ResizeObserver(() => {
       if (host.current && host.current.offsetParent !== null) {
@@ -83,7 +75,7 @@ function TerminalPane({ session, active, onState }: {
       ro.disconnect()
       sub.dispose()
       resize.dispose()
-      ws.close()
+      channel.close()
       term.dispose()
     }
   }, [session.device, session.nonce])

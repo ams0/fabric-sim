@@ -24,7 +24,6 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any
 
-import asyncssh
 from fastapi import WebSocket, WebSocketDisconnect
 
 from .devices.gpu import EndpointDevice
@@ -78,6 +77,8 @@ async def serve_terminal(ws: WebSocket, rt: "Runtime", name: str, cols: int, row
 
 
 async def _ssh_relay(ws: WebSocket, rt: "Runtime", dev: Any, port: int, cols: int, rows: int) -> None:
+    import asyncssh  # only needed with real SSH listeners; not available in the browser demo
+
     host = "127.0.0.1" if rt.host in ("0.0.0.0", "", "::") else rt.host
     await ws.send_text(f"{DIM}Connecting to {dev.name} (ssh -p {port} {dev.ssh_username}@{host})...{RESET}\r\n")
     try:
