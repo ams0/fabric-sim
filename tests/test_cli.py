@@ -14,10 +14,10 @@ def served(monkeypatch):
 
 
 @pytest.mark.parametrize("argv, name, host, port", [
-    (["serve"], "gpu-pod-1", "127.0.0.1", 8080),               # topology defaults to the default example
+    (["serve"], "b300-pod", "127.0.0.1", 8080),               # topology defaults to the default example
     (["serve", "evpn-vxlan"], "evpn-vxlan", "127.0.0.1", 8080),  # example by name
-    (["--host", "0.0.0.0"], "gpu-pod-1", "0.0.0.0", 8080),      # leading option means `serve`
-    (["--port", "8081", "--host", "0.0.0.0"], "gpu-pod-1", "0.0.0.0", 8081),
+    (["--host", "0.0.0.0"], "b300-pod", "0.0.0.0", 8080),      # leading option means `serve`
+    (["--port", "8081", "--host", "0.0.0.0"], "b300-pod", "0.0.0.0", 8081),
 ])
 def test_serve_arguments(served, monkeypatch, argv, name, host, port):
     monkeypatch.delenv("FABRIC_SIM_HOST", raising=False)

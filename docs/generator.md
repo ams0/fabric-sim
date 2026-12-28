@@ -21,7 +21,7 @@ fabric-sim serve pod.yaml
 - **Switch identity:** spines get AS 65000 and leaf N gets AS 65100+N, with loopbacks
   `10.0.0.N/32` (spines) and `10.0.0.(10+N)/32` (leaves).
 
-Without options the result is cabled but unconfigured, like the default topology. The options
+Without options the result is cabled but unconfigured, like the [`starter`](examples.md#starter) topology. The options
 below pre-load day-0 configuration.
 
 ## Node groups

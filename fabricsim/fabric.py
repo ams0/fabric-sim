@@ -401,7 +401,9 @@ class FabricModel:
                                 f" address {ip}/32)")
         return ""
 
-    def resolve(self, spec: str, want_endpoint: bool = True) -> L3If:
+    def resolve(self, spec: str, want_endpoint: bool = True, towards: ipaddress.IPv4Address | None = None) -> L3If:
+        """The interface ``spec`` names. For a device with several, the one a host would use: the one on the
+        subnet of ``towards``, or else one that is not a backend (GPU-to-GPU) NIC."""
         spec = str(spec)
         try:
             ip = ipaddress.ip_address(spec)
@@ -424,7 +426,11 @@ class FabricModel:
             if isinstance(d, EndpointDevice) and not d.is_operational():
                 raise LookupError(f"{dev} is not running (powered off or OS not installed)")
             raise LookupError(f"{spec} has no IP address configured")
-        return cands[0]
+        return min(cands, key=lambda i: (towards is None or towards not in i.ip.network, self._is_backend(i)))
+
+    def _is_backend(self, i: L3If) -> bool:
+        nics = getattr(self.sim.devices[i.device], "nics", {})
+        return nics.get(i.meta.get("phys_nic") or "", {}).get("role") == "backend"
 
     def _acl_bindings(self, dev: str, port: str | None, node: Any) -> set[str]:
         """Names an ACL can be bound to for a packet on ``port`` in segment ``node`` of switch ``dev``."""
@@ -512,8 +518,8 @@ class Fabric:
         # RoCEv2 is UDP/4791 for firewalls and ACLs, plus lossless-path checks.
         l4, l4port = ("udp", ROCE_UDP_PORT) if protocol == "roce" else (protocol, port)
         try:
-            s = m.resolve(src)
             d_ip = m.resolve(dst).ip.ip if not _is_ip(dst) else ipaddress.ip_address(dst)
+            s = m.resolve(src, towards=d_ip)
         except LookupError as e:
             return {"reachable": False, "reason": str(e), "forward": [], "return": [], "path": [], "nat": []}
         segs: list[dict[str, Any]] = []

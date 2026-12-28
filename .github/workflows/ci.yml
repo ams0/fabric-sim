@@ -73,7 +73,7 @@ jobs:
       - run: pip install -e '.[dev]'
       - name: Start simulator
         run: |
-          fabric-sim serve topologies/default.yaml > sim.log 2>&1 &
+          fabric-sim serve starter > sim.log 2>&1 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/sim/status > /dev/null && break; sleep 1; done
           curl -sf http://127.0.0.1:8080/ui/ | grep -q "Fabric Sim Console"
       - name: Onboard tenants through the vendor APIs

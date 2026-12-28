@@ -108,7 +108,7 @@ export function ReachabilityView({ generation, onError }: { generation: number; 
           ) : eps.length === 0 ? (
             <div className="empty">
               No endpoints have an IP address yet. Configure host NICs through the agent API (<code>PUT /agent/v1/nics/eth0</code>), or run{' '}
-              <code>examples/tenant_isolation.py</code>.
+              <code>examples/tenant_isolation.py</code> on the <code>starter</code> example.
             </div>
           ) : (
             <table className="matrix">

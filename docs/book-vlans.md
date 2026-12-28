@@ -35,7 +35,7 @@ VLAN_MEMBER:
 ## Lab: one VLAN across three switches
 
 ```sh
-fabric-sim serve default
+fabric-sim serve starter
 ```
 
 The `default` topology is a blank pod: gpu01 and gpu02 are on leaf1, gpu03 and gpu04 on leaf2, and both leaves

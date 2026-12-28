@@ -53,7 +53,7 @@ def test_example_loads_clean(name):
     assert all(v["state"] == "up" for v in lag.mclag.values())
     assert all(v["state"] in ("bundled", "active", "backup") for v in lag.port_state.values())
     gpus = [d for d in sim.devices.values() if d.type == "gpu_node"]
-    if name != "default":
+    if name not in ("default", "starter"):
         assert 4 <= len(gpus) <= 8
         assert sum(d.type == "srx" for d in sim.devices.values()) == 2
         assert sum(d.type == "sonic" and not d.spec.get("backend") for d in sim.devices.values()) == 2
@@ -66,6 +66,34 @@ def tenants(sim, nets: dict[str, str]) -> dict[str, str]:
         if i.kind == "endpoint":
             out[i.id] = next((t for p, t in nets.items() if str(i.ip.ip).startswith(p)), i.id)
     return out
+
+
+def test_default_b300_pod():
+    """64 GPUs on a lossless 800G backend, 8 servers multihomed to both frontend leaves."""
+    sim = load("default")
+    gpus = [d for d in sim.devices.values() if d.type == "gpu_node"]
+    assert len(gpus) == 8 and {(d.spec["gpu_model"], d.spec["gpus"]) for d in gpus} == {("B300", 8)}
+    res, m = matrix(sim, "roce", only="rdma")
+    assert len(res) == 64 * 56 and all(res.values())  # every GPU NIC to those of the 7 other servers
+    assert all(v for a, row in m["lossless"].items() for b, v in row.items() if "rdma" in a and "rdma" in b)
+    res, _ = matrix(sim)
+    assert all(v == (("bond0" in a) == ("bond0" in b)) for (a, b), v in res.items())  # the networks are separate
+    # non-blocking: as much bandwidth between the backend switches as to the NICs of each
+    cables = [{e.partition(":")[0] for e in link} for link in sim.topology["links"]]
+    assert cables.count({"backend1", "backend2"}) == sum("backend1" in c for c in cables) / 2 == 32
+
+
+def test_default_b300_pod_survives_losing_a_leaf_link():
+    sim = load("default")
+    next(x for x in sim.links if x.a == ("gpu01", "eth0")).up = False
+    for t in (sim.fabric.trace("gpu01", "gpu02"), sim.fabric.trace("gpu02", "gpu01")):
+        assert t["reachable"], t["reason"]
+
+
+def test_trace_from_a_device_uses_the_right_nic():
+    sim = load("default")
+    assert sim.fabric.trace("gpu01", "gpu02")["delivered"]["to"] == "gpu02:bond0"
+    assert sim.fabric.trace("gpu01", "172.16.3.12")["delivered"]["src"] == "172.16.3.11"
 
 
 def test_vlans_l2():

@@ -39,7 +39,7 @@ Software that states the *desired* configuration should replace. With merge, a s
 ## Lab: a tenant network in one request
 
 ```sh
-fabric-sim serve default
+fabric-sim serve starter
 ```
 
 Create a VLAN with a gateway, and connect two servers to it:

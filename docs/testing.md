@@ -65,8 +65,8 @@ jobs:
       - run: make e2e        # your onboarding + assertions against localhost
 ```
 
-A service container runs the image's default command, which serves the default topology. To use
-an example, apply it first:
+A service container runs the image's default command, which serves the [default topology](examples.md#default). To use
+another example, apply it first:
 
 ```bash
 curl -s localhost:8080/sim/examples/vlans-l2 | jq .spec \

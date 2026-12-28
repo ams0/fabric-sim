@@ -12,7 +12,7 @@ lines with `httpx`.
 Point your device drivers at the simulated devices' own ports, as you would point them at
 management IPs in production:
 
-| Device | Driver | Address in the default topology |
+| Device | Driver | Address in the `starter` topology |
 |---|---|---|
 | SONiC | RESTCONF (`requests`/`httpx`) or gNMI (`pygnmi`) | `http://127.0.0.1:9002`, gNMI `127.0.0.1:50052` |
 | SRX | Junos REST, or NETCONF with PyEZ / ncclient | `http://127.0.0.1:9100`, NETCONF `127.0.0.1:8300` |

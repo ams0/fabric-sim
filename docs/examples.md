@@ -1,7 +1,7 @@
 # Example topologies
 
-`topologies/` ships ready-made designs. Apart from `default`, every one has **2 frontend
-switches, 2 SRX firewalls and 4-8 GPU nodes**. Each is fully configured from day 0 (tenants,
+`topologies/` ships ready-made designs. Apart from `default` and `starter`, every one has **2 frontend
+switches, 2 SRX firewalls and 4-8 GPU nodes**. All but `starter` are fully configured from day 0 (tenants,
 gateways, firewall policy and NAT), so the reachability matrix tells the story as soon as it
 loads.
 
@@ -26,7 +26,8 @@ example configures, even with *Keep device config* on (see
 
 | Example | Nodes | Design | Highlights |
 |---|---|---|---|
-| [`default`](#default) | 4 | 1 spine, 2 leaves, border SRX | factory config: build tenants yourself |
+| [`default`](#default) | 8 | 2 leaves, 2 × 800G backend switches | 64 B300 GPUs, lossless RoCE, EVPN multihoming |
+| [`starter`](#starter) | 4 | 1 spine, 2 leaves, border SRX | factory config: build tenants yourself |
 | [`vlans-l2`](#vlans-l2) | 4 | 2 L2 switches, a firewall per tenant | firewall-on-a-stick, SNAT, DNAT |
 | [`mclag-two-tier-fw`](#mclag-two-tier-fw) | 6 | MCLAG pair, LACP bonds | internal + edge firewall, shared storage, bond failover |
 | [`evpn-vxlan`](#evpn-vxlan) | 8 | 2 leaves, BGP unnumbered, EVPN | VNI stretch, ECMP underlay |
@@ -40,6 +41,32 @@ firewalls on `9100+` (NETCONF `8300+`, SSH `2210+`), GPU nodes on `9201+` (SSH `
 the internet host on SSH `2230`. The internet host is always `203.0.113.10`.
 
 ## default
+
+What `fabric-sim serve` starts with: 8 servers with 8× B300 each.
+
+```
+   BACKEND     backend1 ======== 32 x 800G LAG ======== backend2
+               rails 1-4 (rdma0-3)                      rails 5-8 (rdma4-7)
+
+               gpu01  gpu02  gpu03  ...  gpu08          8 x B300 each
+
+   FRONTEND    eth0, 200G                               eth1, 200G
+               leaf1 ======= 2x eBGP unnumbered ======= leaf2
+```
+
+- **Backend:** each of the 64 GPUs has its own 800G NIC. Each SN5600 takes 32 of them, and its other 32 ports
+  go to the other switch, so the fabric is non-blocking. Every rail is a VLAN and subnet with its gateway on the
+  switch, and BGP connects the two: any GPU reaches any GPU, [lossless](roce.md).
+- **Frontend:** `bond0` of every server has one 200G cable to each leaf. The leaves share an Ethernet segment per
+  bond ([EVPN multihoming](lag-mclag.md#evpn-multihoming)), without a peer link. Both have the gateway
+  `10.100.0.1`, and VLAN 100 is stretched between them over VXLAN.
+- **Not in it:** tenants, firewalls and internet. The frontend and backend are not connected to each other.
+
+**Expect:** in RoCE mode with the filter `rdma`, everything reachable and 100% lossless; in ICMP mode, all servers
+reach each other on `bond0`. **Try:** unplug `gpu01`'s cable to `leaf1` and trace `gpu01` → `gpu02`: the bond
+carries on over `leaf2`.
+
+## starter
 
 ```
                  spine1

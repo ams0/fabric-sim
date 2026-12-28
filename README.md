@@ -15,7 +15,7 @@ routes, ACLs, SRX zones and policies, cabling, link and power state). You can th
 ```
                  spine1
                 /      \
-           leaf1        leaf2 ---- fw1 ---- internet        (topologies/default.yaml)
+           leaf1        leaf2 ---- fw1 ---- internet        (topologies/starter.yaml)
            /   \        /   \
        gpu01  gpu02  gpu03  gpu04
 ```
@@ -35,22 +35,25 @@ building and testing a GPUaaS control plane, troubleshooting and limitations.
 ```bash
 pip install -e '.[dev]'
 (cd ui && npm ci && npm run build)              # build the web UI (once)
-fabric-sim serve topologies/default.yaml        # UI: http://127.0.0.1:8080/ui/  · each device on its own port
+fabric-sim serve                                # 64-GPU B300 pod; UI: http://127.0.0.1:8080/ui/  · each device on its own port
+
+fabric-sim serve starter                        # or a small unconfigured pod, to program yourself:
 python examples/tenant_isolation.py             # onboard 2 tenants, print reachability matrix
 pytest
 ```
 
 ## Example topologies
 
-`topologies/` holds ready-made designs. Every one except `default` has 2 frontend switches,
-2 SRX firewalls and 4–8 GPU nodes, and ships fully configured from day 0: tenants, gateways,
+`topologies/` holds ready-made designs. Every one except `default` and `starter` has
+2 frontend switches, 2 SRX firewalls and 4–8 GPU nodes. All but `starter` ship fully configured from day 0: tenants, gateways,
 firewall policy and NAT are already in place, so the reachability matrix tells the story as
 soon as it loads. Each file starts with a diagram, the design notes and the reachability you
 should expect, plus a "Try:" experiment.
 
 | Example | Design | What it shows |
 |---|---|---|
-| `default` | 1 spine, 2 leaves, border firewall, 4 nodes | factory config: program it yourself (`examples/tenant_isolation.py`) |
+| `default` | 8 servers with 8× B300, 2 × 800G backend switches, 2 frontend leaves | 64 GPUs on a non-blocking lossless RoCE backend, servers dual-homed with EVPN multihoming |
+| `starter` | 1 spine, 2 leaves, border firewall, 4 nodes | factory config: program it yourself (`examples/tenant_isolation.py`) |
 | `vlans-l2` | 2 L2 switches with an 802.1Q trunk, one firewall per tenant | firewall-on-a-stick gateways, SNAT, a DNAT-published inference endpoint |
 | `mclag-two-tier-fw` | MCLAG pair, 6 dual-homed nodes (LACP bonds) | internal firewall (tenant zones + shared storage) behind an edge NAT firewall; bond failover |
 | `evpn-vxlan` | 2 leaves, eBGP unnumbered over 2 links, 8 nodes | EVPN type-3 VNI stretch, ECMP underlay, per-tenant firewalls on different leaves |
@@ -100,7 +103,7 @@ not on the simulated management IPs, which are not reachable.
 Tags: `latest` (default branch), `sha-<short>`, and `X.Y.Z` / `X.Y` for `vX.Y.Z` git tags.
 On Docker Desktop for Mac, publish only the ports your topology uses, as each published port
 costs startup time. For the default topology:
-`-p 8080:8080 -p 9001-9003:9001-9003 -p 9100:9100 -p 9201-9204:9201-9204 -p 8300:8300 -p 50051-50053:50051-50053 -p 2201-2230:2201-2230`.
+`-p 8080:8080 -p 9001-9012:9001-9012 -p 9201-9209:9201-9209 -p 50051-50062:50051-50062 -p 2201-2229:2201-2229`.
 To build it locally, run `docker build -t fabric-sim .`.
 
 ### CI

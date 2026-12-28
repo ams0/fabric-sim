@@ -54,8 +54,8 @@ On Docker Desktop for Mac every published port adds startup time. You can publis
 topology uses. For the default topology:
 
 ```bash
-docker run --rm -p 8080:8080 -p 9001-9003:9001-9003 -p 9100:9100 -p 9201-9204:9201-9204 \
-  -p 8300:8300 -p 50051-50053:50051-50053 -p 2201-2230:2201-2230 ghcr.io/ams0/fabric-sim:latest
+docker run --rm -p 8080:8080 -p 9001-9012:9001-9012 -p 9201-9209:9201-9209 \
+  -p 50051-50062:50051-50062 -p 2201-2229:2201-2229 ghcr.io/ams0/fabric-sim:latest
 ```
 
 Only port 8080 is strictly required: all device APIs are also reachable under

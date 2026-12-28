@@ -159,8 +159,9 @@ export function Tour({ steps, onClose }: { steps: TourStep[]; onClose: () => voi
 
 type Line = { kind: 'cmd' | 'out' | 'ok'; text: string }
 
-// A real session against the default topology (output as the simulator prints it).
+// A real session against the starter topology (output as the simulator prints it).
 const DEMO: Line[] = [
+  { kind: 'cmd', text: 'fabric-sim serve starter &' },
   { kind: 'cmd', text: 'python examples/tenant_isolation.py' },
   { kind: 'out', text: 'gpu01 -> gpu02: fw1: no policy matched tenant-a -> tenant-b (default deny)' },
   { kind: 'cmd', text: "ssh -p 2210 root@localhost 'show security zones | match zone'" },

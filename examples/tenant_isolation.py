@@ -11,7 +11,7 @@ Design used (one of many you can build):
   * tenants may reach the internet, never each other (default deny).
 
 Run against a live simulator:
-    fabric-sim serve topologies/default.yaml &
+    fabric-sim serve starter &
     python examples/tenant_isolation.py
 """
 

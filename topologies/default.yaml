@@ -1,56 +1,746 @@
-# Small GPU pod, unconfigured: 1 spine, 2 leaves, 1 border firewall, 4 GPU nodes.
+# B300 pod: 8 servers with 64 GPUs, an 800G RoCE backend and an EVPN multihomed frontend.
 #
-# leaf2 is also the border leaf, with an SRX firewall and an "internet" host behind it.
-# Devices start with factory config: program them through their APIs (for example
-# examples/tenant_isolation.py) to build tenants.
+#   BACKEND (GPU to GPU, lossless RoCEv2, 800G)
+#       backend1 ======== 32 x 800G LAG ======== backend2
+#       rails 1-4                                rails 5-8
+#       rdma0-rdma3 of every server              rdma4-rdma7 of every server
 #
-#                 spine1
-#                /      \
-#           leaf1        leaf2 ---- fw1 ---- internet
-#           /   \        /   \
-#       gpu01  gpu02  gpu03  gpu04
+#                gpu01  gpu02  gpu03  ...  gpu08        8 x B300 each
 #
-# Each device's vendor API is served on its own port AND mounted under
-# http://127.0.0.1:8080/devices/<name>. SONiC switches also speak gNMI
-# (gnmi_port) and the SRX speaks NETCONF over SSH (netconf_port). Every device
-# has a CLI over SSH on the same host, one port each (ssh_port):
-#   ssh -p 2202 admin@localhost   (SONiC, YourPaSsWoRd)
-#   ssh -p 2210 root@localhost    (Junos, Juniper123)
-#   ssh -p 2221 ubuntu@localhost  (GPU node, ubuntu)
-name: gpu-pod-1
+#       eth0 of every server, 200G               eth1 of every server, 200G
+#         leaf1 ======= 2x eBGP unnumbered ======= leaf2
+#   FRONTEND (one LACP bond per server, EVPN multihoming)
+#
+# * Backend: two SN5600 switches with 64 ports of 800G. Every GPU has its own 800G NIC: 32 on
+#   each switch. The other 32 ports of each switch join the two, so the fabric is non-blocking.
+#   Each rail is a VLAN and subnet, 172.16.<rail>.0/24, with its gateway on the rail's switch.
+#   The switches route between rails and exchange the subnets with BGP: any GPU reaches any GPU.
+# * RoCE: the lossless QoS template on every backend port (roce_qos), and DSCP trust, PFC 3,
+#   ECN and MTU 9000 on the NICs.
+# * Frontend: bond0 (eth0 + eth1, LACP) goes to both leaves. The two ends of each bond share an
+#   Ethernet segment (ESI) and system MAC, so the server sees one switch. There is no MCLAG and
+#   no peer link. VLAN 100 (10.100.0.0/24) is stretched over VXLAN, VNI 10100, and both leaves
+#   have its gateway, 10.100.0.1.
+# * One tenant, no firewall and no internet. The two networks are not connected to each other.
+#
+# Expected: 6 BGP sessions Established (Routing page). Reachability, protocol "RoCEv2", filter
+# "rdma": all 64 GPU NICs reach each other, 100% lossless. ICMP, filter "bond0": all 8 servers
+# reach each other; bond0 and rdma never do.
+# Try: unplug gpu01's cable to leaf1 and trace gpu01 -> gpu02 again: the bond carries on over leaf2.
+name: b300-pod
 
 devices:
-  - {name: spine1, type: sonic, port: 9001, ssh_port: 2201, gnmi_port: 50051, mgmt_ip: 192.168.0.1, asn: 65000, role: SpineRouter, loopback: 10.0.0.1/32}
-  - {name: leaf1,  type: sonic, port: 9002, ssh_port: 2202, gnmi_port: 50052, mgmt_ip: 192.168.0.11, asn: 65101, loopback: 10.0.0.11/32}
-  - {name: leaf2,  type: sonic, port: 9003, ssh_port: 2203, gnmi_port: 50053, mgmt_ip: 192.168.0.12, asn: 65102, loopback: 10.0.0.12/32}
+  - name: leaf1
+    type: sonic
+    hwsku: Accton-AS9726-32D
+    port_speed: 200000
+    port: 9001
+    ssh_port: 2201
+    gnmi_port: 50051
+    mgmt_ip: 192.168.0.11
+    role: LeafRouter
+    asn: 65101
+    loopback: 10.0.0.11/32
+    config_db:
+      INTERFACE:                      # routed, unnumbered links to the other leaf
+        Ethernet120: {}
+        Ethernet124: {}
+      BGP_GLOBALS:
+        default: {local_asn: "65101", router_id: 10.0.0.11}
+      BGP_GLOBALS_AF:
+        "default|ipv4_unicast": {}
+        "default|l2vpn_evpn": {advertise-all-vni: "true"}
+      ROUTE_REDISTRIBUTE:
+        "default|connected|bgp|ipv4": {}
+      BGP_NEIGHBOR:
+        "default|Ethernet120": {asn: external, admin_status: up}
+        "default|Ethernet124": {asn: external, admin_status: up}
+      BGP_NEIGHBOR_AF:
+        "default|Ethernet120|ipv4_unicast": {admin_status: "true"}
+        "default|Ethernet120|l2vpn_evpn": {admin_status: "true"}
+        "default|Ethernet124|ipv4_unicast": {admin_status: "true"}
+        "default|Ethernet124|l2vpn_evpn": {admin_status: "true"}
+      VXLAN_TUNNEL:
+        vtep1: {src_ip: 10.0.0.11}
+      VXLAN_EVPN_NVO:
+        nvo1: {source_vtep: vtep1}
+      VXLAN_TUNNEL_MAP:
+        "vtep1|map_10100_Vlan100": {vlan: Vlan100, vni: "10100"}
+      VLAN:
+        Vlan100: {vlanid: "100"}
+      VLAN_INTERFACE:                 # the same gateway on both leaves
+        Vlan100: {}
+        "Vlan100|10.100.0.1/24": {}
+      PORTCHANNEL:                    # one per server; the same system_mac on both leaves
+        PortChannel1: {admin_status: up, system_mac: "f2:00:00:00:00:01"}
+        PortChannel2: {admin_status: up, system_mac: "f2:00:00:00:00:02"}
+        PortChannel3: {admin_status: up, system_mac: "f2:00:00:00:00:03"}
+        PortChannel4: {admin_status: up, system_mac: "f2:00:00:00:00:04"}
+        PortChannel5: {admin_status: up, system_mac: "f2:00:00:00:00:05"}
+        PortChannel6: {admin_status: up, system_mac: "f2:00:00:00:00:06"}
+        PortChannel7: {admin_status: up, system_mac: "f2:00:00:00:00:07"}
+        PortChannel8: {admin_status: up, system_mac: "f2:00:00:00:00:08"}
+      PORTCHANNEL_MEMBER:
+        "PortChannel1|Ethernet0": {}
+        "PortChannel2|Ethernet4": {}
+        "PortChannel3|Ethernet8": {}
+        "PortChannel4|Ethernet12": {}
+        "PortChannel5|Ethernet16": {}
+        "PortChannel6|Ethernet20": {}
+        "PortChannel7|Ethernet24": {}
+        "PortChannel8|Ethernet28": {}
+      EVPN_ETHERNET_SEGMENT:          # the same ESI on both leaves
+        PortChannel1: {ifname: PortChannel1, esi: "00f20000f20000000001", esi_type: TYPE_0_OPERATOR_CONFIGURED}
+        PortChannel2: {ifname: PortChannel2, esi: "00f20000f20000000002", esi_type: TYPE_0_OPERATOR_CONFIGURED}
+        PortChannel3: {ifname: PortChannel3, esi: "00f20000f20000000003", esi_type: TYPE_0_OPERATOR_CONFIGURED}
+        PortChannel4: {ifname: PortChannel4, esi: "00f20000f20000000004", esi_type: TYPE_0_OPERATOR_CONFIGURED}
+        PortChannel5: {ifname: PortChannel5, esi: "00f20000f20000000005", esi_type: TYPE_0_OPERATOR_CONFIGURED}
+        PortChannel6: {ifname: PortChannel6, esi: "00f20000f20000000006", esi_type: TYPE_0_OPERATOR_CONFIGURED}
+        PortChannel7: {ifname: PortChannel7, esi: "00f20000f20000000007", esi_type: TYPE_0_OPERATOR_CONFIGURED}
+        PortChannel8: {ifname: PortChannel8, esi: "00f20000f20000000008", esi_type: TYPE_0_OPERATOR_CONFIGURED}
+      VLAN_MEMBER:
+        "Vlan100|PortChannel1": {tagging_mode: untagged}
+        "Vlan100|PortChannel2": {tagging_mode: untagged}
+        "Vlan100|PortChannel3": {tagging_mode: untagged}
+        "Vlan100|PortChannel4": {tagging_mode: untagged}
+        "Vlan100|PortChannel5": {tagging_mode: untagged}
+        "Vlan100|PortChannel6": {tagging_mode: untagged}
+        "Vlan100|PortChannel7": {tagging_mode: untagged}
+        "Vlan100|PortChannel8": {tagging_mode: untagged}
 
-  - name: fw1
-    type: srx
-    port: 9100           # a real SRX serves the REST API on 3000
-    netconf_port: 8300   # NETCONF over SSH (830 on a real device)
-    ssh_port: 2210       # Junos CLI
-    mgmt_ip: 192.168.0.20
-    model: SRX4600
-    interfaces: [xe-0/0/0, xe-0/0/1, xe-0/0/2, xe-0/0/3]
+  - name: leaf2
+    type: sonic
+    hwsku: Accton-AS9726-32D
+    port_speed: 200000
+    port: 9002
+    ssh_port: 2202
+    gnmi_port: 50052
+    mgmt_ip: 192.168.0.12
+    role: LeafRouter
+    asn: 65102
+    loopback: 10.0.0.12/32
+    config_db:
+      INTERFACE:                      # routed, unnumbered links to the other leaf
+        Ethernet120: {}
+        Ethernet124: {}
+      BGP_GLOBALS:
+        default: {local_asn: "65102", router_id: 10.0.0.12}
+      BGP_GLOBALS_AF:
+        "default|ipv4_unicast": {}
+        "default|l2vpn_evpn": {advertise-all-vni: "true"}
+      ROUTE_REDISTRIBUTE:
+        "default|connected|bgp|ipv4": {}
+      BGP_NEIGHBOR:
+        "default|Ethernet120": {asn: external, admin_status: up}
+        "default|Ethernet124": {asn: external, admin_status: up}
+      BGP_NEIGHBOR_AF:
+        "default|Ethernet120|ipv4_unicast": {admin_status: "true"}
+        "default|Ethernet120|l2vpn_evpn": {admin_status: "true"}
+        "default|Ethernet124|ipv4_unicast": {admin_status: "true"}
+        "default|Ethernet124|l2vpn_evpn": {admin_status: "true"}
+      VXLAN_TUNNEL:
+        vtep1: {src_ip: 10.0.0.12}
+      VXLAN_EVPN_NVO:
+        nvo1: {source_vtep: vtep1}
+      VXLAN_TUNNEL_MAP:
+        "vtep1|map_10100_Vlan100": {vlan: Vlan100, vni: "10100"}
+      VLAN:
+        Vlan100: {vlanid: "100"}
+      VLAN_INTERFACE:                 # the same gateway on both leaves
+        Vlan100: {}
+        "Vlan100|10.100.0.1/24": {}
+      PORTCHANNEL:                    # one per server; the same system_mac on both leaves
+        PortChannel1: {admin_status: up, system_mac: "f2:00:00:00:00:01"}
+        PortChannel2: {admin_status: up, system_mac: "f2:00:00:00:00:02"}
+        PortChannel3: {admin_status: up, system_mac: "f2:00:00:00:00:03"}
+        PortChannel4: {admin_status: up, system_mac: "f2:00:00:00:00:04"}
+        PortChannel5: {admin_status: up, system_mac: "f2:00:00:00:00:05"}
+        PortChannel6: {admin_status: up, system_mac: "f2:00:00:00:00:06"}
+        PortChannel7: {admin_status: up, system_mac: "f2:00:00:00:00:07"}
+        PortChannel8: {admin_status: up, system_mac: "f2:00:00:00:00:08"}
+      PORTCHANNEL_MEMBER:
+        "PortChannel1|Ethernet0": {}
+        "PortChannel2|Ethernet4": {}
+        "PortChannel3|Ethernet8": {}
+        "PortChannel4|Ethernet12": {}
+        "PortChannel5|Ethernet16": {}
+        "PortChannel6|Ethernet20": {}
+        "PortChannel7|Ethernet24": {}
+        "PortChannel8|Ethernet28": {}
+      EVPN_ETHERNET_SEGMENT:          # the same ESI on both leaves
+        PortChannel1: {ifname: PortChannel1, esi: "00f20000f20000000001", esi_type: TYPE_0_OPERATOR_CONFIGURED}
+        PortChannel2: {ifname: PortChannel2, esi: "00f20000f20000000002", esi_type: TYPE_0_OPERATOR_CONFIGURED}
+        PortChannel3: {ifname: PortChannel3, esi: "00f20000f20000000003", esi_type: TYPE_0_OPERATOR_CONFIGURED}
+        PortChannel4: {ifname: PortChannel4, esi: "00f20000f20000000004", esi_type: TYPE_0_OPERATOR_CONFIGURED}
+        PortChannel5: {ifname: PortChannel5, esi: "00f20000f20000000005", esi_type: TYPE_0_OPERATOR_CONFIGURED}
+        PortChannel6: {ifname: PortChannel6, esi: "00f20000f20000000006", esi_type: TYPE_0_OPERATOR_CONFIGURED}
+        PortChannel7: {ifname: PortChannel7, esi: "00f20000f20000000007", esi_type: TYPE_0_OPERATOR_CONFIGURED}
+        PortChannel8: {ifname: PortChannel8, esi: "00f20000f20000000008", esi_type: TYPE_0_OPERATOR_CONFIGURED}
+      VLAN_MEMBER:
+        "Vlan100|PortChannel1": {tagging_mode: untagged}
+        "Vlan100|PortChannel2": {tagging_mode: untagged}
+        "Vlan100|PortChannel3": {tagging_mode: untagged}
+        "Vlan100|PortChannel4": {tagging_mode: untagged}
+        "Vlan100|PortChannel5": {tagging_mode: untagged}
+        "Vlan100|PortChannel6": {tagging_mode: untagged}
+        "Vlan100|PortChannel7": {tagging_mode: untagged}
+        "Vlan100|PortChannel8": {tagging_mode: untagged}
 
-  - {name: gpu01, type: gpu_node, port: 9201, ssh_port: 2221, mgmt_ip: 192.168.1.1, gpus: 8, gpu_model: H100}
-  - {name: gpu02, type: gpu_node, port: 9202, ssh_port: 2222, mgmt_ip: 192.168.1.2, gpus: 8, gpu_model: H100}
-  - {name: gpu03, type: gpu_node, port: 9203, ssh_port: 2223, mgmt_ip: 192.168.1.3, gpus: 8, gpu_model: H200}
-  - {name: gpu04, type: gpu_node, port: 9204, ssh_port: 2224, mgmt_ip: 192.168.1.4, gpus: 8, gpu_model: H200}
+  - name: backend1
+    type: sonic
+    hwsku: Mellanox-SN5600-O64
+    port: 9011
+    ssh_port: 2205
+    gnmi_port: 50061
+    mgmt_ip: 192.168.0.31
+    role: LeafRouter
+    asn: 64601
+    loopback: 10.0.1.11/32
+    backend: true
+    roce_qos: all                     # lossless template on every port
+    config_db:
+      PORTCHANNEL:                    # to the other backend switch: 32 x 800G
+        PortChannel1: {admin_status: up}
+      PORTCHANNEL_MEMBER:
+        "PortChannel1|Ethernet128": {}
+        "PortChannel1|Ethernet132": {}
+        "PortChannel1|Ethernet136": {}
+        "PortChannel1|Ethernet140": {}
+        "PortChannel1|Ethernet144": {}
+        "PortChannel1|Ethernet148": {}
+        "PortChannel1|Ethernet152": {}
+        "PortChannel1|Ethernet156": {}
+        "PortChannel1|Ethernet160": {}
+        "PortChannel1|Ethernet164": {}
+        "PortChannel1|Ethernet168": {}
+        "PortChannel1|Ethernet172": {}
+        "PortChannel1|Ethernet176": {}
+        "PortChannel1|Ethernet180": {}
+        "PortChannel1|Ethernet184": {}
+        "PortChannel1|Ethernet188": {}
+        "PortChannel1|Ethernet192": {}
+        "PortChannel1|Ethernet196": {}
+        "PortChannel1|Ethernet200": {}
+        "PortChannel1|Ethernet204": {}
+        "PortChannel1|Ethernet208": {}
+        "PortChannel1|Ethernet212": {}
+        "PortChannel1|Ethernet216": {}
+        "PortChannel1|Ethernet220": {}
+        "PortChannel1|Ethernet224": {}
+        "PortChannel1|Ethernet228": {}
+        "PortChannel1|Ethernet232": {}
+        "PortChannel1|Ethernet236": {}
+        "PortChannel1|Ethernet240": {}
+        "PortChannel1|Ethernet244": {}
+        "PortChannel1|Ethernet248": {}
+        "PortChannel1|Ethernet252": {}
+      PORTCHANNEL_INTERFACE:
+        PortChannel1: {}
+        "PortChannel1|10.0.2.0/31": {}
+      BGP_GLOBALS:
+        default: {local_asn: "64601", router_id: 10.0.1.11}
+      BGP_GLOBALS_AF:
+        "default|ipv4_unicast": {}
+      ROUTE_REDISTRIBUTE:
+        "default|connected|bgp|ipv4": {}
+      BGP_NEIGHBOR:
+        "default|10.0.2.1": {asn: external, admin_status: up}
+      BGP_NEIGHBOR_AF:
+        "default|10.0.2.1|ipv4_unicast": {admin_status: "true"}
+      VLAN:
+        Vlan101: {vlanid: "101"}
+        Vlan102: {vlanid: "102"}
+        Vlan103: {vlanid: "103"}
+        Vlan104: {vlanid: "104"}
+      VLAN_INTERFACE:
+        Vlan101: {}
+        "Vlan101|172.16.1.1/24": {}
+        Vlan102: {}
+        "Vlan102|172.16.2.1/24": {}
+        Vlan103: {}
+        "Vlan103|172.16.3.1/24": {}
+        Vlan104: {}
+        "Vlan104|172.16.4.1/24": {}
+      VLAN_MEMBER:
+        "Vlan101|Ethernet0": {tagging_mode: untagged}   # gpu01:rdma0
+        "Vlan101|Ethernet4": {tagging_mode: untagged}   # gpu02:rdma0
+        "Vlan101|Ethernet8": {tagging_mode: untagged}   # gpu03:rdma0
+        "Vlan101|Ethernet12": {tagging_mode: untagged}   # gpu04:rdma0
+        "Vlan101|Ethernet16": {tagging_mode: untagged}   # gpu05:rdma0
+        "Vlan101|Ethernet20": {tagging_mode: untagged}   # gpu06:rdma0
+        "Vlan101|Ethernet24": {tagging_mode: untagged}   # gpu07:rdma0
+        "Vlan101|Ethernet28": {tagging_mode: untagged}   # gpu08:rdma0
+        "Vlan102|Ethernet32": {tagging_mode: untagged}   # gpu01:rdma1
+        "Vlan102|Ethernet36": {tagging_mode: untagged}   # gpu02:rdma1
+        "Vlan102|Ethernet40": {tagging_mode: untagged}   # gpu03:rdma1
+        "Vlan102|Ethernet44": {tagging_mode: untagged}   # gpu04:rdma1
+        "Vlan102|Ethernet48": {tagging_mode: untagged}   # gpu05:rdma1
+        "Vlan102|Ethernet52": {tagging_mode: untagged}   # gpu06:rdma1
+        "Vlan102|Ethernet56": {tagging_mode: untagged}   # gpu07:rdma1
+        "Vlan102|Ethernet60": {tagging_mode: untagged}   # gpu08:rdma1
+        "Vlan103|Ethernet64": {tagging_mode: untagged}   # gpu01:rdma2
+        "Vlan103|Ethernet68": {tagging_mode: untagged}   # gpu02:rdma2
+        "Vlan103|Ethernet72": {tagging_mode: untagged}   # gpu03:rdma2
+        "Vlan103|Ethernet76": {tagging_mode: untagged}   # gpu04:rdma2
+        "Vlan103|Ethernet80": {tagging_mode: untagged}   # gpu05:rdma2
+        "Vlan103|Ethernet84": {tagging_mode: untagged}   # gpu06:rdma2
+        "Vlan103|Ethernet88": {tagging_mode: untagged}   # gpu07:rdma2
+        "Vlan103|Ethernet92": {tagging_mode: untagged}   # gpu08:rdma2
+        "Vlan104|Ethernet96": {tagging_mode: untagged}   # gpu01:rdma3
+        "Vlan104|Ethernet100": {tagging_mode: untagged}   # gpu02:rdma3
+        "Vlan104|Ethernet104": {tagging_mode: untagged}   # gpu03:rdma3
+        "Vlan104|Ethernet108": {tagging_mode: untagged}   # gpu04:rdma3
+        "Vlan104|Ethernet112": {tagging_mode: untagged}   # gpu05:rdma3
+        "Vlan104|Ethernet116": {tagging_mode: untagged}   # gpu06:rdma3
+        "Vlan104|Ethernet120": {tagging_mode: untagged}   # gpu07:rdma3
+        "Vlan104|Ethernet124": {tagging_mode: untagged}   # gpu08:rdma3
 
-  # Always-on endpoint standing in for upstream / internet.
-  - name: internet
-    type: host
-    ssh_port: 2230
+  - name: backend2
+    type: sonic
+    hwsku: Mellanox-SN5600-O64
+    port: 9012
+    ssh_port: 2206
+    gnmi_port: 50062
+    mgmt_ip: 192.168.0.32
+    role: LeafRouter
+    asn: 64602
+    loopback: 10.0.1.12/32
+    backend: true
+    roce_qos: all                     # lossless template on every port
+    config_db:
+      PORTCHANNEL:                    # to the other backend switch: 32 x 800G
+        PortChannel1: {admin_status: up}
+      PORTCHANNEL_MEMBER:
+        "PortChannel1|Ethernet128": {}
+        "PortChannel1|Ethernet132": {}
+        "PortChannel1|Ethernet136": {}
+        "PortChannel1|Ethernet140": {}
+        "PortChannel1|Ethernet144": {}
+        "PortChannel1|Ethernet148": {}
+        "PortChannel1|Ethernet152": {}
+        "PortChannel1|Ethernet156": {}
+        "PortChannel1|Ethernet160": {}
+        "PortChannel1|Ethernet164": {}
+        "PortChannel1|Ethernet168": {}
+        "PortChannel1|Ethernet172": {}
+        "PortChannel1|Ethernet176": {}
+        "PortChannel1|Ethernet180": {}
+        "PortChannel1|Ethernet184": {}
+        "PortChannel1|Ethernet188": {}
+        "PortChannel1|Ethernet192": {}
+        "PortChannel1|Ethernet196": {}
+        "PortChannel1|Ethernet200": {}
+        "PortChannel1|Ethernet204": {}
+        "PortChannel1|Ethernet208": {}
+        "PortChannel1|Ethernet212": {}
+        "PortChannel1|Ethernet216": {}
+        "PortChannel1|Ethernet220": {}
+        "PortChannel1|Ethernet224": {}
+        "PortChannel1|Ethernet228": {}
+        "PortChannel1|Ethernet232": {}
+        "PortChannel1|Ethernet236": {}
+        "PortChannel1|Ethernet240": {}
+        "PortChannel1|Ethernet244": {}
+        "PortChannel1|Ethernet248": {}
+        "PortChannel1|Ethernet252": {}
+      PORTCHANNEL_INTERFACE:
+        PortChannel1: {}
+        "PortChannel1|10.0.2.1/31": {}
+      BGP_GLOBALS:
+        default: {local_asn: "64602", router_id: 10.0.1.12}
+      BGP_GLOBALS_AF:
+        "default|ipv4_unicast": {}
+      ROUTE_REDISTRIBUTE:
+        "default|connected|bgp|ipv4": {}
+      BGP_NEIGHBOR:
+        "default|10.0.2.0": {asn: external, admin_status: up}
+      BGP_NEIGHBOR_AF:
+        "default|10.0.2.0|ipv4_unicast": {admin_status: "true"}
+      VLAN:
+        Vlan105: {vlanid: "105"}
+        Vlan106: {vlanid: "106"}
+        Vlan107: {vlanid: "107"}
+        Vlan108: {vlanid: "108"}
+      VLAN_INTERFACE:
+        Vlan105: {}
+        "Vlan105|172.16.5.1/24": {}
+        Vlan106: {}
+        "Vlan106|172.16.6.1/24": {}
+        Vlan107: {}
+        "Vlan107|172.16.7.1/24": {}
+        Vlan108: {}
+        "Vlan108|172.16.8.1/24": {}
+      VLAN_MEMBER:
+        "Vlan105|Ethernet0": {tagging_mode: untagged}   # gpu01:rdma4
+        "Vlan105|Ethernet4": {tagging_mode: untagged}   # gpu02:rdma4
+        "Vlan105|Ethernet8": {tagging_mode: untagged}   # gpu03:rdma4
+        "Vlan105|Ethernet12": {tagging_mode: untagged}   # gpu04:rdma4
+        "Vlan105|Ethernet16": {tagging_mode: untagged}   # gpu05:rdma4
+        "Vlan105|Ethernet20": {tagging_mode: untagged}   # gpu06:rdma4
+        "Vlan105|Ethernet24": {tagging_mode: untagged}   # gpu07:rdma4
+        "Vlan105|Ethernet28": {tagging_mode: untagged}   # gpu08:rdma4
+        "Vlan106|Ethernet32": {tagging_mode: untagged}   # gpu01:rdma5
+        "Vlan106|Ethernet36": {tagging_mode: untagged}   # gpu02:rdma5
+        "Vlan106|Ethernet40": {tagging_mode: untagged}   # gpu03:rdma5
+        "Vlan106|Ethernet44": {tagging_mode: untagged}   # gpu04:rdma5
+        "Vlan106|Ethernet48": {tagging_mode: untagged}   # gpu05:rdma5
+        "Vlan106|Ethernet52": {tagging_mode: untagged}   # gpu06:rdma5
+        "Vlan106|Ethernet56": {tagging_mode: untagged}   # gpu07:rdma5
+        "Vlan106|Ethernet60": {tagging_mode: untagged}   # gpu08:rdma5
+        "Vlan107|Ethernet64": {tagging_mode: untagged}   # gpu01:rdma6
+        "Vlan107|Ethernet68": {tagging_mode: untagged}   # gpu02:rdma6
+        "Vlan107|Ethernet72": {tagging_mode: untagged}   # gpu03:rdma6
+        "Vlan107|Ethernet76": {tagging_mode: untagged}   # gpu04:rdma6
+        "Vlan107|Ethernet80": {tagging_mode: untagged}   # gpu05:rdma6
+        "Vlan107|Ethernet84": {tagging_mode: untagged}   # gpu06:rdma6
+        "Vlan107|Ethernet88": {tagging_mode: untagged}   # gpu07:rdma6
+        "Vlan107|Ethernet92": {tagging_mode: untagged}   # gpu08:rdma6
+        "Vlan108|Ethernet96": {tagging_mode: untagged}   # gpu01:rdma7
+        "Vlan108|Ethernet100": {tagging_mode: untagged}   # gpu02:rdma7
+        "Vlan108|Ethernet104": {tagging_mode: untagged}   # gpu03:rdma7
+        "Vlan108|Ethernet108": {tagging_mode: untagged}   # gpu04:rdma7
+        "Vlan108|Ethernet112": {tagging_mode: untagged}   # gpu05:rdma7
+        "Vlan108|Ethernet116": {tagging_mode: untagged}   # gpu06:rdma7
+        "Vlan108|Ethernet120": {tagging_mode: untagged}   # gpu07:rdma7
+        "Vlan108|Ethernet124": {tagging_mode: untagged}   # gpu08:rdma7
+
+  - name: gpu01
+    type: gpu_node
+    port: 9201
+    ssh_port: 2221
+    mgmt_ip: 192.168.1.1
+    gpus: 8
+    gpu_model: B300
     nics:
-      - {name: eth0, address: 203.0.113.10/24, gateway: 203.0.113.1}
+      - {name: eth0, role: frontend, model: BlueField-3 B3220, speed_gbps: 200}
+      - {name: eth1, role: frontend, model: BlueField-3 B3220, speed_gbps: 200}
+      - {name: rdma0, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.1.11/24, gateway: 172.16.1.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma1, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.2.11/24, gateway: 172.16.2.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma2, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.3.11/24, gateway: 172.16.3.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma3, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.4.11/24, gateway: 172.16.4.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma4, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.5.11/24, gateway: 172.16.5.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma5, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.6.11/24, gateway: 172.16.6.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma6, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.7.11/24, gateway: 172.16.7.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma7, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.8.11/24, gateway: 172.16.8.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+    bonds:
+      - {name: bond0, mode: 802.3ad, members: [eth0, eth1], address: 10.100.0.11/24, gateway: 10.100.0.1}
+  - name: gpu02
+    type: gpu_node
+    port: 9202
+    ssh_port: 2222
+    mgmt_ip: 192.168.1.2
+    gpus: 8
+    gpu_model: B300
+    nics:
+      - {name: eth0, role: frontend, model: BlueField-3 B3220, speed_gbps: 200}
+      - {name: eth1, role: frontend, model: BlueField-3 B3220, speed_gbps: 200}
+      - {name: rdma0, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.1.12/24, gateway: 172.16.1.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma1, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.2.12/24, gateway: 172.16.2.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma2, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.3.12/24, gateway: 172.16.3.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma3, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.4.12/24, gateway: 172.16.4.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma4, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.5.12/24, gateway: 172.16.5.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma5, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.6.12/24, gateway: 172.16.6.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma6, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.7.12/24, gateway: 172.16.7.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma7, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.8.12/24, gateway: 172.16.8.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+    bonds:
+      - {name: bond0, mode: 802.3ad, members: [eth0, eth1], address: 10.100.0.12/24, gateway: 10.100.0.1}
+  - name: gpu03
+    type: gpu_node
+    port: 9203
+    ssh_port: 2223
+    mgmt_ip: 192.168.1.3
+    gpus: 8
+    gpu_model: B300
+    nics:
+      - {name: eth0, role: frontend, model: BlueField-3 B3220, speed_gbps: 200}
+      - {name: eth1, role: frontend, model: BlueField-3 B3220, speed_gbps: 200}
+      - {name: rdma0, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.1.13/24, gateway: 172.16.1.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma1, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.2.13/24, gateway: 172.16.2.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma2, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.3.13/24, gateway: 172.16.3.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma3, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.4.13/24, gateway: 172.16.4.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma4, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.5.13/24, gateway: 172.16.5.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma5, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.6.13/24, gateway: 172.16.6.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma6, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.7.13/24, gateway: 172.16.7.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma7, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.8.13/24, gateway: 172.16.8.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+    bonds:
+      - {name: bond0, mode: 802.3ad, members: [eth0, eth1], address: 10.100.0.13/24, gateway: 10.100.0.1}
+  - name: gpu04
+    type: gpu_node
+    port: 9204
+    ssh_port: 2224
+    mgmt_ip: 192.168.1.4
+    gpus: 8
+    gpu_model: B300
+    nics:
+      - {name: eth0, role: frontend, model: BlueField-3 B3220, speed_gbps: 200}
+      - {name: eth1, role: frontend, model: BlueField-3 B3220, speed_gbps: 200}
+      - {name: rdma0, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.1.14/24, gateway: 172.16.1.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma1, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.2.14/24, gateway: 172.16.2.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma2, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.3.14/24, gateway: 172.16.3.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma3, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.4.14/24, gateway: 172.16.4.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma4, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.5.14/24, gateway: 172.16.5.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma5, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.6.14/24, gateway: 172.16.6.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma6, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.7.14/24, gateway: 172.16.7.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma7, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.8.14/24, gateway: 172.16.8.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+    bonds:
+      - {name: bond0, mode: 802.3ad, members: [eth0, eth1], address: 10.100.0.14/24, gateway: 10.100.0.1}
+  - name: gpu05
+    type: gpu_node
+    port: 9205
+    ssh_port: 2225
+    mgmt_ip: 192.168.1.5
+    gpus: 8
+    gpu_model: B300
+    nics:
+      - {name: eth0, role: frontend, model: BlueField-3 B3220, speed_gbps: 200}
+      - {name: eth1, role: frontend, model: BlueField-3 B3220, speed_gbps: 200}
+      - {name: rdma0, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.1.15/24, gateway: 172.16.1.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma1, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.2.15/24, gateway: 172.16.2.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma2, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.3.15/24, gateway: 172.16.3.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma3, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.4.15/24, gateway: 172.16.4.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma4, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.5.15/24, gateway: 172.16.5.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma5, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.6.15/24, gateway: 172.16.6.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma6, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.7.15/24, gateway: 172.16.7.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma7, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.8.15/24, gateway: 172.16.8.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+    bonds:
+      - {name: bond0, mode: 802.3ad, members: [eth0, eth1], address: 10.100.0.15/24, gateway: 10.100.0.1}
+  - name: gpu06
+    type: gpu_node
+    port: 9206
+    ssh_port: 2226
+    mgmt_ip: 192.168.1.6
+    gpus: 8
+    gpu_model: B300
+    nics:
+      - {name: eth0, role: frontend, model: BlueField-3 B3220, speed_gbps: 200}
+      - {name: eth1, role: frontend, model: BlueField-3 B3220, speed_gbps: 200}
+      - {name: rdma0, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.1.16/24, gateway: 172.16.1.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma1, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.2.16/24, gateway: 172.16.2.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma2, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.3.16/24, gateway: 172.16.3.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma3, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.4.16/24, gateway: 172.16.4.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma4, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.5.16/24, gateway: 172.16.5.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma5, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.6.16/24, gateway: 172.16.6.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma6, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.7.16/24, gateway: 172.16.7.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma7, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.8.16/24, gateway: 172.16.8.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+    bonds:
+      - {name: bond0, mode: 802.3ad, members: [eth0, eth1], address: 10.100.0.16/24, gateway: 10.100.0.1}
+  - name: gpu07
+    type: gpu_node
+    port: 9207
+    ssh_port: 2227
+    mgmt_ip: 192.168.1.7
+    gpus: 8
+    gpu_model: B300
+    nics:
+      - {name: eth0, role: frontend, model: BlueField-3 B3220, speed_gbps: 200}
+      - {name: eth1, role: frontend, model: BlueField-3 B3220, speed_gbps: 200}
+      - {name: rdma0, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.1.17/24, gateway: 172.16.1.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma1, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.2.17/24, gateway: 172.16.2.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma2, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.3.17/24, gateway: 172.16.3.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma3, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.4.17/24, gateway: 172.16.4.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma4, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.5.17/24, gateway: 172.16.5.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma5, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.6.17/24, gateway: 172.16.6.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma6, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.7.17/24, gateway: 172.16.7.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma7, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.8.17/24, gateway: 172.16.8.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+    bonds:
+      - {name: bond0, mode: 802.3ad, members: [eth0, eth1], address: 10.100.0.17/24, gateway: 10.100.0.1}
+  - name: gpu08
+    type: gpu_node
+    port: 9208
+    ssh_port: 2228
+    mgmt_ip: 192.168.1.8
+    gpus: 8
+    gpu_model: B300
+    nics:
+      - {name: eth0, role: frontend, model: BlueField-3 B3220, speed_gbps: 200}
+      - {name: eth1, role: frontend, model: BlueField-3 B3220, speed_gbps: 200}
+      - {name: rdma0, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.1.18/24, gateway: 172.16.1.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma1, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.2.18/24, gateway: 172.16.2.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma2, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.3.18/24, gateway: 172.16.3.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma3, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.4.18/24, gateway: 172.16.4.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma4, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.5.18/24, gateway: 172.16.5.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma5, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.6.18/24, gateway: 172.16.6.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma6, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.7.18/24, gateway: 172.16.7.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+      - {name: rdma7, role: backend, model: ConnectX-8 SuperNIC, speed_gbps: 800, mtu: 9000,
+         address: 172.16.8.18/24, gateway: 172.16.8.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
+    bonds:
+      - {name: bond0, mode: 802.3ad, members: [eth0, eth1], address: 10.100.0.18/24, gateway: 10.100.0.1}
 
 links:
-  - [leaf1:Ethernet124, spine1:Ethernet0]
-  - [leaf2:Ethernet124, spine1:Ethernet4]
+  - [leaf1:Ethernet120, leaf2:Ethernet120]
+  - [leaf1:Ethernet124, leaf2:Ethernet124]
   - [gpu01:eth0, leaf1:Ethernet0]
+  - [gpu01:eth1, leaf2:Ethernet0]
   - [gpu02:eth0, leaf1:Ethernet4]
-  - [gpu03:eth0, leaf2:Ethernet0]
-  - [gpu04:eth0, leaf2:Ethernet4]
-  - [leaf2:Ethernet120, fw1:xe-0/0/0]
-  - [fw1:xe-0/0/1, internet:eth0]
+  - [gpu02:eth1, leaf2:Ethernet4]
+  - [gpu03:eth0, leaf1:Ethernet8]
+  - [gpu03:eth1, leaf2:Ethernet8]
+  - [gpu04:eth0, leaf1:Ethernet12]
+  - [gpu04:eth1, leaf2:Ethernet12]
+  - [gpu05:eth0, leaf1:Ethernet16]
+  - [gpu05:eth1, leaf2:Ethernet16]
+  - [gpu06:eth0, leaf1:Ethernet20]
+  - [gpu06:eth1, leaf2:Ethernet20]
+  - [gpu07:eth0, leaf1:Ethernet24]
+  - [gpu07:eth1, leaf2:Ethernet24]
+  - [gpu08:eth0, leaf1:Ethernet28]
+  - [gpu08:eth1, leaf2:Ethernet28]
+  - [gpu01:rdma0, backend1:Ethernet0]
+  - [gpu01:rdma1, backend1:Ethernet32]
+  - [gpu01:rdma2, backend1:Ethernet64]
+  - [gpu01:rdma3, backend1:Ethernet96]
+  - [gpu01:rdma4, backend2:Ethernet0]
+  - [gpu01:rdma5, backend2:Ethernet32]
+  - [gpu01:rdma6, backend2:Ethernet64]
+  - [gpu01:rdma7, backend2:Ethernet96]
+  - [gpu02:rdma0, backend1:Ethernet4]
+  - [gpu02:rdma1, backend1:Ethernet36]
+  - [gpu02:rdma2, backend1:Ethernet68]
+  - [gpu02:rdma3, backend1:Ethernet100]
+  - [gpu02:rdma4, backend2:Ethernet4]
+  - [gpu02:rdma5, backend2:Ethernet36]
+  - [gpu02:rdma6, backend2:Ethernet68]
+  - [gpu02:rdma7, backend2:Ethernet100]
+  - [gpu03:rdma0, backend1:Ethernet8]
+  - [gpu03:rdma1, backend1:Ethernet40]
+  - [gpu03:rdma2, backend1:Ethernet72]
+  - [gpu03:rdma3, backend1:Ethernet104]
+  - [gpu03:rdma4, backend2:Ethernet8]
+  - [gpu03:rdma5, backend2:Ethernet40]
+  - [gpu03:rdma6, backend2:Ethernet72]
+  - [gpu03:rdma7, backend2:Ethernet104]
+  - [gpu04:rdma0, backend1:Ethernet12]
+  - [gpu04:rdma1, backend1:Ethernet44]
+  - [gpu04:rdma2, backend1:Ethernet76]
+  - [gpu04:rdma3, backend1:Ethernet108]
+  - [gpu04:rdma4, backend2:Ethernet12]
+  - [gpu04:rdma5, backend2:Ethernet44]
+  - [gpu04:rdma6, backend2:Ethernet76]
+  - [gpu04:rdma7, backend2:Ethernet108]
+  - [gpu05:rdma0, backend1:Ethernet16]
+  - [gpu05:rdma1, backend1:Ethernet48]
+  - [gpu05:rdma2, backend1:Ethernet80]
+  - [gpu05:rdma3, backend1:Ethernet112]
+  - [gpu05:rdma4, backend2:Ethernet16]
+  - [gpu05:rdma5, backend2:Ethernet48]
+  - [gpu05:rdma6, backend2:Ethernet80]
+  - [gpu05:rdma7, backend2:Ethernet112]
+  - [gpu06:rdma0, backend1:Ethernet20]
+  - [gpu06:rdma1, backend1:Ethernet52]
+  - [gpu06:rdma2, backend1:Ethernet84]
+  - [gpu06:rdma3, backend1:Ethernet116]
+  - [gpu06:rdma4, backend2:Ethernet20]
+  - [gpu06:rdma5, backend2:Ethernet52]
+  - [gpu06:rdma6, backend2:Ethernet84]
+  - [gpu06:rdma7, backend2:Ethernet116]
+  - [gpu07:rdma0, backend1:Ethernet24]
+  - [gpu07:rdma1, backend1:Ethernet56]
+  - [gpu07:rdma2, backend1:Ethernet88]
+  - [gpu07:rdma3, backend1:Ethernet120]
+  - [gpu07:rdma4, backend2:Ethernet24]
+  - [gpu07:rdma5, backend2:Ethernet56]
+  - [gpu07:rdma6, backend2:Ethernet88]
+  - [gpu07:rdma7, backend2:Ethernet120]
+  - [gpu08:rdma0, backend1:Ethernet28]
+  - [gpu08:rdma1, backend1:Ethernet60]
+  - [gpu08:rdma2, backend1:Ethernet92]
+  - [gpu08:rdma3, backend1:Ethernet124]
+  - [gpu08:rdma4, backend2:Ethernet28]
+  - [gpu08:rdma5, backend2:Ethernet60]
+  - [gpu08:rdma6, backend2:Ethernet92]
+  - [gpu08:rdma7, backend2:Ethernet124]
+  - [backend1:Ethernet128, backend2:Ethernet128]
+  - [backend1:Ethernet132, backend2:Ethernet132]
+  - [backend1:Ethernet136, backend2:Ethernet136]
+  - [backend1:Ethernet140, backend2:Ethernet140]
+  - [backend1:Ethernet144, backend2:Ethernet144]
+  - [backend1:Ethernet148, backend2:Ethernet148]
+  - [backend1:Ethernet152, backend2:Ethernet152]
+  - [backend1:Ethernet156, backend2:Ethernet156]
+  - [backend1:Ethernet160, backend2:Ethernet160]
+  - [backend1:Ethernet164, backend2:Ethernet164]
+  - [backend1:Ethernet168, backend2:Ethernet168]
+  - [backend1:Ethernet172, backend2:Ethernet172]
+  - [backend1:Ethernet176, backend2:Ethernet176]
+  - [backend1:Ethernet180, backend2:Ethernet180]
+  - [backend1:Ethernet184, backend2:Ethernet184]
+  - [backend1:Ethernet188, backend2:Ethernet188]
+  - [backend1:Ethernet192, backend2:Ethernet192]
+  - [backend1:Ethernet196, backend2:Ethernet196]
+  - [backend1:Ethernet200, backend2:Ethernet200]
+  - [backend1:Ethernet204, backend2:Ethernet204]
+  - [backend1:Ethernet208, backend2:Ethernet208]
+  - [backend1:Ethernet212, backend2:Ethernet212]
+  - [backend1:Ethernet216, backend2:Ethernet216]
+  - [backend1:Ethernet220, backend2:Ethernet220]
+  - [backend1:Ethernet224, backend2:Ethernet224]
+  - [backend1:Ethernet228, backend2:Ethernet228]
+  - [backend1:Ethernet232, backend2:Ethernet232]
+  - [backend1:Ethernet236, backend2:Ethernet236]
+  - [backend1:Ethernet240, backend2:Ethernet240]
+  - [backend1:Ethernet244, backend2:Ethernet244]
+  - [backend1:Ethernet248, backend2:Ethernet248]
+  - [backend1:Ethernet252, backend2:Ethernet252]

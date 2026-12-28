@@ -57,7 +57,7 @@ jobs:
       - name: Smoke test container
         run: |
           # publish only the ports probed below; mapping whole ranges fails when one is busy on the runner
-          docker run -d --name sim -p 8080:8080 -p 9201:9201 -p 8300:8300 -p 50052:50052 -p 2221:2221 fabric-sim:test
+          docker run -d --name sim -p 8080:8080 -p 9201:9201 -p 8300:8300 -p 50052:50052 -p 2221:2221 fabric-sim:test serve starter
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/sim/status > /dev/null && break; sleep 1; done
           curl -sf http://127.0.0.1:8080/ui/ | grep -q "Fabric Sim Console"
           curl -sf http://127.0.0.1:8080/sim/examples | grep -q evpn-vxlan

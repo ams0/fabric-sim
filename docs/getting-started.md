@@ -25,7 +25,7 @@ Prefer containers? The image has everything built in. See [Running in Docker](do
 ## Run it
 
 ```bash
-fabric-sim serve                        # the default topology (topologies/default.yaml)
+fabric-sim serve                        # the default topology: 64 B300 GPUs in 8 servers
 fabric-sim serve evpn-vxlan             # an example topology, by name
 fabric-sim serve my-pod.yaml            # your own topology file
 fabric-sim examples                     # list the example topologies
@@ -34,10 +34,10 @@ fabric-sim examples                     # list the example topologies
 `serve` prints where everything listens:
 
 ```
-fabric-sim 'gpu-pod-1': UI http://127.0.0.1:8080/ui/   API docs http://127.0.0.1:8080/docs
-  spine1       sonic     http :9001  gnmi :50051  ssh :2201              /devices/spine1
-  leaf1        sonic     http :9002  gnmi :50052  ssh :2202              /devices/leaf1
-  fw1          srx       http :9100  netconf/ssh :8300  ssh :2210        /devices/fw1
+fabric-sim 'b300-pod': UI http://127.0.0.1:8080/ui/   API docs http://127.0.0.1:8080/docs
+  leaf1        sonic     http :9001  gnmi :50051  ssh :2201              /devices/leaf1
+  leaf2        sonic     http :9002  gnmi :50052  ssh :2202              /devices/leaf2
+  backend1     sonic     http :9011  gnmi :50061  ssh :2205              /devices/backend1
   gpu01        gpu_node  http :9201  ssh :2221                           /devices/gpu01
   ...
 ```
@@ -61,7 +61,14 @@ Useful `serve` options:
 
 ## Your first tenants
 
-The default topology is a small pod: 1 spine, 2 leaves, an SRX at the border, 4 GPU nodes and an
+The [default topology](examples.md#default) is configured already. To onboard tenants yourself, start the
+`starter` topology instead:
+
+```bash
+fabric-sim serve starter
+```
+
+It is a small pod: 1 spine, 2 leaves, an SRX at the border, 4 GPU nodes and an
 "internet" host. Its devices start with factory configuration.
 
 ```
@@ -95,6 +102,8 @@ gpu01 -> gpu02: fw1: no policy matched tenant-a -> tenant-b (default deny)
 Open the UI's **Reachability** page to see the same matrix, and click a cell for the trace.
 
 ## Poke at a device
+
+Still with the `starter` topology:
 
 ```bash
 # SONiC RESTCONF on leaf1's own port

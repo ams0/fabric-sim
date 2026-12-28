@@ -147,7 +147,7 @@ def free_port() -> int:
 
 @pytest.fixture(scope="module")
 def live_ssh():
-    spec = yaml.safe_load((ROOT / "topologies" / "default.yaml").read_text())
+    spec = yaml.safe_load((ROOT / "topologies" / "starter.yaml").read_text())
     ports = {}
     for d in spec["devices"]:
         for k in ("port", "gnmi_port", "netconf_port", "ssh_port"):

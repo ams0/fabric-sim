@@ -15,7 +15,7 @@ SYS, MGR = "/redfish/v1/Systems/System.Embedded.1", "/redfish/v1/Managers/iDRAC.
 @pytest.fixture
 def mixed():
     """Default topology with gpu02 on a Dell iDRAC; returns (control client, device client factory)."""
-    spec = yaml.safe_load((ROOT / "topologies" / "default.yaml").read_text())
+    spec = yaml.safe_load((ROOT / "topologies" / "starter.yaml").read_text())
     for d in spec["devices"]:
         if d["name"] == "gpu02":
             d["bmc"] = "idrac"
@@ -119,7 +119,7 @@ def test_status_shows_bmc_credentials(mixed):
 
 
 def test_custom_password_and_unknown_type():
-    spec = yaml.safe_load((ROOT / "topologies" / "default.yaml").read_text())
+    spec = yaml.safe_load((ROOT / "topologies" / "starter.yaml").read_text())
     for d in spec["devices"]:
         if d["name"] == "gpu03":
             d.update(bmc="idrac", auth={"password": "S3cret!"})

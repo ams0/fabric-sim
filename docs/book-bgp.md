@@ -62,7 +62,7 @@ The word `default` in the keys is the VRF. `asn: external` accepts any AS number
 ## Lab: an underlay from nothing
 
 ```sh
-fabric-sim serve default
+fabric-sim serve starter
 ```
 
 leaf1 and leaf2 each have one link to spine1. No switch runs BGP yet. Configure spine1 and leaf1:

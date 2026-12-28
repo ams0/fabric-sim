@@ -1,0 +1,56 @@
+# Starter pod, unconfigured: 1 spine, 2 leaves, 1 border firewall, 4 GPU nodes.
+#
+# leaf2 is also the border leaf, with an SRX firewall and an "internet" host behind it.
+# Devices start with factory config: program them through their APIs (for example
+# examples/tenant_isolation.py) to build tenants.
+#
+#                 spine1
+#                /      \
+#           leaf1        leaf2 ---- fw1 ---- internet
+#           /   \        /   \
+#       gpu01  gpu02  gpu03  gpu04
+#
+# Each device's vendor API is served on its own port AND mounted under
+# http://127.0.0.1:8080/devices/<name>. SONiC switches also speak gNMI
+# (gnmi_port) and the SRX speaks NETCONF over SSH (netconf_port). Every device
+# has a CLI over SSH on the same host, one port each (ssh_port):
+#   ssh -p 2202 admin@localhost   (SONiC, YourPaSsWoRd)
+#   ssh -p 2210 root@localhost    (Junos, Juniper123)
+#   ssh -p 2221 ubuntu@localhost  (GPU node, ubuntu)
+name: gpu-pod-1
+
+devices:
+  - {name: spine1, type: sonic, port: 9001, ssh_port: 2201, gnmi_port: 50051, mgmt_ip: 192.168.0.1, asn: 65000, role: SpineRouter, loopback: 10.0.0.1/32}
+  - {name: leaf1,  type: sonic, port: 9002, ssh_port: 2202, gnmi_port: 50052, mgmt_ip: 192.168.0.11, asn: 65101, loopback: 10.0.0.11/32}
+  - {name: leaf2,  type: sonic, port: 9003, ssh_port: 2203, gnmi_port: 50053, mgmt_ip: 192.168.0.12, asn: 65102, loopback: 10.0.0.12/32}
+
+  - name: fw1
+    type: srx
+    port: 9100           # a real SRX serves the REST API on 3000
+    netconf_port: 8300   # NETCONF over SSH (830 on a real device)
+    ssh_port: 2210       # Junos CLI
+    mgmt_ip: 192.168.0.20
+    model: SRX4600
+    interfaces: [xe-0/0/0, xe-0/0/1, xe-0/0/2, xe-0/0/3]
+
+  - {name: gpu01, type: gpu_node, port: 9201, ssh_port: 2221, mgmt_ip: 192.168.1.1, gpus: 8, gpu_model: H100}
+  - {name: gpu02, type: gpu_node, port: 9202, ssh_port: 2222, mgmt_ip: 192.168.1.2, gpus: 8, gpu_model: H100}
+  - {name: gpu03, type: gpu_node, port: 9203, ssh_port: 2223, mgmt_ip: 192.168.1.3, gpus: 8, gpu_model: H200}
+  - {name: gpu04, type: gpu_node, port: 9204, ssh_port: 2224, mgmt_ip: 192.168.1.4, gpus: 8, gpu_model: H200}
+
+  # Always-on endpoint standing in for upstream / internet.
+  - name: internet
+    type: host
+    ssh_port: 2230
+    nics:
+      - {name: eth0, address: 203.0.113.10/24, gateway: 203.0.113.1}
+
+links:
+  - [leaf1:Ethernet124, spine1:Ethernet0]
+  - [leaf2:Ethernet124, spine1:Ethernet4]
+  - [gpu01:eth0, leaf1:Ethernet0]
+  - [gpu02:eth0, leaf1:Ethernet4]
+  - [gpu03:eth0, leaf2:Ethernet0]
+  - [gpu04:eth0, leaf2:Ethernet4]
+  - [leaf2:Ethernet120, fw1:xe-0/0/0]
+  - [fw1:xe-0/0/1, internet:eth0]

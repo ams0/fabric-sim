@@ -6,6 +6,10 @@ image and the [online demo](https://ams0.github.io/fabric-sim/demo/) have on top
 
 ## Unreleased
 
+- **New default topology**: `fabric-sim serve` starts a configured pod of 8 servers with 8× B300, a lossless 800G
+  backend that joins all 64 GPUs, and a 200G frontend with EVPN multihoming. See [default](examples.md#default). The
+  small unconfigured pod that was the default is now [`starter`](examples.md#starter): use `fabric-sim serve starter`
+  if your scripts expect `spine1` or `fw1`.
 - **Mixed GPU pods**: *Generate* now takes groups of nodes, each with its own GPU model, GPUs per node, storage
   NICs and interconnect: none, RoCE, NVLink or NVLink + RoCE. See [Pod generator](generator.md#node-groups).
 - **Backend network designs**: one switch, one switch per rail, or rails with spines, addressed and configured for
@@ -20,6 +24,8 @@ image and the [online demo](https://ams0.github.io/fabric-sim/demo/) have on top
 - **SONiC**: [writable OpenConfig](openconfig.md) for interfaces, VRFs, BGP and ACLs;
   [routing policy](routing.md#routing-policy); [route leaking between VRFs](routing.md#route-leaking-between-vrfs);
   [EVPN multihoming](lag-mclag.md#evpn-multihoming); attached hosts; and the management interface.
+- **Traces from a device name** (`gpu01` instead of `gpu01:eth0`) leave from the NIC on the destination's subnet, or
+  else from a frontend NIC.
 - **Fixed**: firewalls passed replies to sessions they didn't hold; a PortChannel that was shut or below
   `min_links` still forwarded; a second SRX NAT pool replaced the first, and reordered SRX policies were not
   committed.

@@ -81,7 +81,7 @@ jobs:
         run: |
           set -euo pipefail
           docker rm -f fabric-sim-ci >/dev/null 2>&1 || true
-          docker run -d --name fabric-sim-ci fabric-sim:ci
+          docker run -d --name fabric-sim-ci fabric-sim:ci serve starter
           trap 'docker logs fabric-sim-ci | tail -50; docker rm -f fabric-sim-ci >/dev/null' EXIT
           for i in $(seq 1 60); do
             state="$(docker inspect --format '{{.State.Health.Status}}' fabric-sim-ci)"

@@ -18,7 +18,7 @@ BMC = ("root", "0penBmc")
 
 @pytest.fixture
 def sim():
-    return Simulator.from_file(ROOT / "topologies" / "default.yaml")
+    return Simulator.from_file(ROOT / "topologies" / "starter.yaml")
 
 
 @pytest.fixture

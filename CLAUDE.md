@@ -23,7 +23,7 @@ pytest tests/test_nat.py                # a subset
 (cd ui && npm ci && npm run build)      # typecheck + build into fabricsim/ui_dist (gitignored)
 (cd ui && npm run dev)                  # Vite on :5173, proxies to a simulator on :8080
 fabric-sim serve evpn-vxlan             # example name or YAML path; UI at :8080/ui/
-python examples/tenant_isolation.py     # end-to-end check against a running default topology
+python examples/tenant_isolation.py     # end-to-end check against a running `starter` topology
 ```
 
 There is no linter or formatter, and no UI test suite: check UI changes with `npm run build` and in
@@ -63,7 +63,7 @@ a browser, in both light and dark themes.
 - **UI colours** are CSS variables at the top of `ui/src/styles.css`, defined for both themes. The UI
   must work offline: no CDN assets or web fonts.
 - **Example topologies:** the header comment is the title and description shown in the UI.
-  `tests/test_topologies.py` expects every example except `default` to have 2 SRX, 2 frontend
+  `tests/test_topologies.py` expects every example except `default` and `starter` to have 2 SRX, 2 frontend
   switches and 4-8 GPU nodes. Add a test of its reachability.
 - **Docs ship with the change.** Update the matching `docs/` page, plus `docs/limitations.md` if a gap
   opens or closes and `README.md` if it covers the feature. New pages go in `docs/toc.yaml`.
