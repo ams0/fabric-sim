@@ -140,3 +140,15 @@ def test_status_reports_lags(env):
     assert st["leafA"]["mclag"][0]["state"] == "up"
     eth0 = next(i for i in st["gpu1"]["interfaces"] if i["name"] == "eth0")
     assert eth0["lag"] == {"group": "bond0", "state": "bundled"}
+
+
+@pytest.mark.parametrize("fields", [{"min_links": "2"}, {"admin_status": "down"}])
+def test_a_portchannel_that_is_down_carries_no_traffic(env, fields):
+    sim, ctl, _ = env
+    ctl.post("/sim/links/link1/down")  # gpu1 now depends on leafA's PortChannel1, which has one member
+    assert reach(ctl, "gpu1", "10.0.0.2")["reachable"]
+    db = copy.deepcopy(sim.devices["leafA"].config_db)
+    db["PORTCHANNEL"]["PortChannel1"].update(fields)
+    sim.devices["leafA"].commit(db)
+    assert not sim.lag().groups[("leafA", "PortChannel1")]["oper_up"]
+    assert not reach(ctl, "gpu1", "10.0.0.2")["reachable"]

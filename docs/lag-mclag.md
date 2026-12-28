@@ -16,7 +16,8 @@ Every member of a PortChannel or bond gets a state:
 | `active` / `backup` | members of an `active-backup` bond | active only |
 | `down` | link or admin down | no |
 
-A PortChannel is oper up when at least `min_links` members carry traffic. Static (non-LACP)
+A PortChannel is oper up when at least `min_links` members carry traffic and it isn't
+shut down. Below that, no member forwards. Static (non-LACP)
 PortChannels and `balance-xor` bonds forward on every member that is up.
 
 States appear in the UI (thick cables for bundled members, amber for standby, a member table in

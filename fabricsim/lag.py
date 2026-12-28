@@ -39,11 +39,13 @@ class LagState:
     mclag: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
 
     def forwarding(self, dev: str, port: str) -> bool | None:
-        """None if the port is not a LAG member; else whether it carries traffic."""
+        """None if the port is not a LAG member; else whether it carries traffic.
+
+        No member does while its PortChannel is down (shut, or fewer than ``min_links`` members left)."""
         st = self.port_state.get((dev, port))
         if st is None:
             return None
-        return st["state"] in ("bundled", "active")
+        return st["state"] in ("bundled", "active") and self.groups[(dev, st["group"])]["oper_up"]
 
     def group_of(self, dev: str, port: str) -> str | None:
         st = self.port_state.get((dev, port))
@@ -185,13 +187,14 @@ def compute(sim: "Simulator") -> LagState:
             out.port_state[(dev, m)] = {"group": group, **st}
         fwd = sum(1 for st in states.values() if st["state"] in ("bundled", "active"))
         min_links = int(cfg.get("min_links", 1) or 1) if kind == "portchannel" else 1
+        shut = kind == "portchannel" and cfg.get("admin_status", "up") == "down"
         mclag = esi = None
         if dev in switches:
             sid = system_id(dev, group)
             esi = sid[1] if sid[0] == "esi" else None
             mclag = sid[1] if sid[0] == "mclag" else None
         out.groups[(dev, group)] = {
-            "kind": kind, "lacp": lacp, "oper_up": fwd >= min_links and fwd > 0,
+            "kind": kind, "lacp": lacp, "oper_up": fwd >= min_links and fwd > 0 and not shut,
             "members": {m: st["state"] for m, st in states.items()}, "mclag_domain": mclag,
             "esi": esi,
             "mode": cfg.get("mode") if kind == "bond" else ("lacp" if lacp else "static"),
