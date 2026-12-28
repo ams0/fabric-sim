@@ -19,7 +19,7 @@ No authentication is required.
 | `PUT /sim/topology/spec?preserve_state=true` | hot-apply a new spec (JSON body); returns `{"status", "generation", "devices", "links"}` |
 | `POST /sim/topology/validate` | check a spec without applying it: `{"valid": true, "devices": 9, "links": 8}` or `{"valid": false, "error": "..."}` |
 | `GET /sim/catalog` | SKUs, models, versions, GPU catalog and NIC presets per device type |
-| `GET /sim/version` | `{"version": "0.10.0", "unreleased": false}`; `unreleased` is true on a build with changes that are in no release yet (see the [changelog](changelog.md)) |
+| `GET /sim/version` | `{"version": "0.11.0", "unreleased": false}`; `unreleased` is true on a build with changes that are in no release yet (see the [changelog](changelog.md)) |
 | `POST /sim/generate` | build a leaf/spine spec from parameters (see [Pod generator](generator.md)); does not apply it |
 | `GET /sim/examples` | example topologies: `id`, `title`, `description`, device counts |
 | `GET /sim/examples/{id}` | one example with its `spec` |

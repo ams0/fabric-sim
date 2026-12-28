@@ -4,7 +4,7 @@ What changed in each version, newest first. The UI shows the running version at 
 `fabric-sim --version` and `GET /sim/version` report it too. *Unreleased* is what `main`, the `latest` container
 image and the [online demo](https://ams0.github.io/fabric-sim/demo/) have on top of the last version.
 
-## Unreleased
+## v0.11.0 - 2026-12-28
 
 - **Tab completion** in the SONiC, Junos and Linux CLIs, over SSH and in the web terminal: commands, options, and names
   such as ports, VLANs, bonds and zones. See [SSH and the CLIs](ssh-cli.md).
