@@ -26,6 +26,10 @@ SINGLE_VALUE = {
     "uid", "preference", "metric", "next-table", "router-id", "autonomous-system", "peer-as",
     "local-address", "type", "pool", "redundancy-group", "family-type", "peer-unit", "maximum", "reserved",
 }
+# The same words name a list when they directly follow one of these parents.
+LIST_UNDER = {"pool": {"source", "destination"}, "class": {"login"}}
+# Lists whose order decides which entry matches first.
+ORDERED_LISTS = {"policy", "rule"}
 # Mutually exclusive children under a given parent keyword.
 EXCLUSIVE = {"then": {"permit", "deny", "reject"}}
 
@@ -56,13 +60,19 @@ def expand_brackets(tokens: list[str]) -> list[list[str]]:
     return out
 
 
+def _is_single_value(path: list[str], idx: int) -> bool:
+    """Whether the statement at ``path[idx]`` holds exactly one value."""
+    word = path[idx]
+    return word in SINGLE_VALUE and not (idx > 0 and path[idx - 1] in LIST_UNDER.get(word, ()))
+
+
 def set_path(tree: Tree, path: list[str]) -> None:
     if not path:
         raise JunosSyntaxError("missing statement")
     node = tree
     for idx, tok in enumerate(path):
         parent_kw = path[idx - 1] if idx > 0 else None
-        if parent_kw in SINGLE_VALUE and tok not in node:
+        if idx > 0 and _is_single_value(path, idx - 1) and tok not in node:
             node.clear()
         if parent_kw in EXCLUSIVE and tok in EXCLUSIVE[parent_kw]:
             for other in EXCLUSIVE[parent_kw] - {tok}:
@@ -111,6 +121,13 @@ def apply_set_commands(tree: Tree, text: str) -> list[str]:
         else:
             raise JunosSyntaxError(f"line {lineno}: unsupported command '{verb}' (only set/delete)")
     return warnings
+
+
+def same(a: Tree, b: Tree, ordered: bool = False) -> bool:
+    """Equality that also notices reordered policies and rules, which plain dict equality ignores."""
+    if a.keys() != b.keys() or (ordered and list(a) != list(b)):
+        return False
+    return all(same(v, b[k], k in ORDERED_LISTS) for k, v in a.items())
 
 
 def iter_leaf_paths(tree: Tree, prefix: list[str] | None = None) -> Iterator[list[str]]:

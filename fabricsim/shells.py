@@ -589,7 +589,7 @@ class JunosShell(Shell):
                 self.exclusive = True
             self.config_mode = True
             warn = ""
-            if self.dev.candidate != self.dev.committed:
+            if not jc.same(self.dev.candidate, self.dev.committed):
                 warn = "The configuration has been changed but not committed\n"
             return warn + "Entering configuration mode", 0
         if argv[0] == "show":

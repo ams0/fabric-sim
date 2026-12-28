@@ -126,7 +126,7 @@ class SrxFirewall(Device):
     def summary(self) -> dict[str, Any]:
         s = super().summary()
         s.update(model=self.model, version=self.version,
-                 uncommitted_changes=self.candidate != self.committed, locked_by=self.lock_owner)
+                 uncommitted_changes=not jc.same(self.candidate, self.committed), locked_by=self.lock_owner)
         return s
 
     def system_description(self) -> str:
@@ -817,7 +817,7 @@ class SrxFirewall(Device):
     def rpc_lock_configuration(self, p, body, user):
         if self.lock_owner and self.lock_owner != user:
             raise JunosRpcError(f"configuration database locked by {self.lock_owner}", 409)
-        if self.candidate != self.committed and not self.lock_owner:
+        if not jc.same(self.candidate, self.committed) and not self.lock_owner:
             raise JunosRpcError("configuration database modified", 409)
         self.lock_owner = user
         return {"ok": True}
@@ -875,7 +875,7 @@ class SrxFirewall(Device):
             raise JunosRpcError("commit failed: " + "; ".join(errs))
         if "check" in p:
             return {"commit-results": jx({"routing-engine": {"name": "re0", "commit-check-success": ""}})}
-        if self.candidate != self.committed:
+        if not jc.same(self.candidate, self.committed):
             self.committed = copy.deepcopy(self.candidate)
             self.history.insert(0, {"config": copy.deepcopy(self.committed), "user": user,
                                     "time": time.time(), "log": p.get("log")})

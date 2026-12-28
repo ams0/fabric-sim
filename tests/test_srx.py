@@ -83,3 +83,39 @@ def test_text_format_replace_semantics(client):
     assert "name-server 1.1.1.1" in cfg and "domain-name lab" in cfg
     rpc(c, "load-configuration", "system { host-name only; }", format="text", action="override")
     assert rpc(c, "get-configuration", format="set").text.strip() == "set system host-name only"
+
+
+def test_a_second_nat_pool_keeps_the_first(client):
+    c = client("fw1")
+    rpc(c, "load-configuration", "set security nat destination pool web address 10.0.0.1/32\n"
+                                 "set security nat destination pool ssh address 10.0.0.2/32\n"
+                                 "set security nat source pool out address 203.0.113.9/32\n"
+                                 "set security nat source pool out2 address 203.0.113.8/32\n"
+                                 "set security nat destination rule-set in rule r then destination-nat pool web\n"
+                                 "set security nat destination rule-set in rule r then destination-nat pool ssh",
+        format="set")
+    cfg = rpc(c, "get-configuration", format="set").text
+    for kept in ("destination pool web", "destination pool ssh", "source pool out ", "source pool out2 "):
+        assert kept in cfg
+    assert "destination-nat pool ssh" in cfg and "destination-nat pool web" not in cfg
+
+
+def test_reordering_policies_is_a_change_that_commits(client):
+    c = client("fw1")
+    policy = "security policies from-zone a to-zone b policy {} "
+    zones = "set security zones security-zone a\nset security zones security-zone b\n"
+
+    def order():
+        cfg = rpc(c, "get-configuration", format="set", database="committed").text
+        return [line.split()[8] for line in cfg.splitlines() if " policy " in line and " then " in line]
+
+    def add(name, action):
+        return "".join(f"set {policy.format(name)}{part}\n" for part in (
+            "match source-address any", "match destination-address any", "match application any", f"then {action}"))
+
+    rpc(c, "load-configuration", zones + add("p1", "permit") + add("p2", "deny"), format="set")
+    assert rpc(c, "commit-configuration").status_code == 200
+    assert order() == ["p1", "p2"]
+    rpc(c, "load-configuration", f"delete {policy.format('p1')}\n" + add("p1", "permit"), format="set")
+    assert rpc(c, "commit-configuration").status_code == 200
+    assert order() == ["p2", "p1"]
