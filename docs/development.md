@@ -51,6 +51,14 @@ rendered in the UI. To add a page, create `docs/<slug>.md` starting with a `# Ti
 the slug to `docs/toc.yaml`. Link to other pages with relative links (`[NAT](nat.md#proxy-arp)`);
 the UI turns them into in-app navigation.
 
+The same pages are published at <https://ams0.github.io/fabric-sim/> by `.github/workflows/pages.yml` when
+`main` changes. To see that site locally, run `(cd ui && npm run docs-site)` and open `site/index.html`.
+
+The [handbook](book-index.md) chapters are `docs/book-*.md`. `tests/test_handbook.py` runs their labs: every
+`bash` and `console` block after a `fabric-sim serve ...` line. It compares the result with the output on the
+page. After a change that alters an output, run `python tests/test_handbook.py --update [book-nat ...]`, read the
+diff, and check that the text around it is still true. Snippets that must not run use `sh`, `yaml` or no language.
+
 ## CI
 
 `.github/workflows/ci.yml` runs on every push and pull request:

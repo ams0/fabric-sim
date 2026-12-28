@@ -67,7 +67,9 @@ a browser, in both light and dark themes.
   switches and 4-8 GPU nodes. Add a test of its reachability.
 - **Docs ship with the change.** Update the matching `docs/` page, plus `docs/limitations.md` if a gap
   opens or closes and `README.md` if it covers the feature. New pages go in `docs/toc.yaml`.
-  `tests/test_docs.py` checks the TOC, links and heading anchors.
+  `tests/test_docs.py` checks the TOC, links and heading anchors. The handbook (`docs/book-*.md`) has labs
+  that `tests/test_handbook.py` runs; if an output changes, use its `--update`, then recheck the prose. Pushing
+  `docs/` to `main` on GitHub also publishes https://ams0.github.io/fabric-sim/.
 - **gNMI schema:** `gnmi/gnmi.desc` is generated from `gnmi/proto/`; the command is in
   `fabricsim/gnmi/__init__.py`.
 - **Dependencies:** only take versions published at least two weeks ago. UI versions are pinned exactly.

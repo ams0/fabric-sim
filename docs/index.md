@@ -55,6 +55,8 @@ Every answer comes with a hop-by-hop trace that explains it.
 ## Where to go next
 
 - [Getting started](getting-started.md): install, run, and onboard your first two tenants.
+- [The Fabric Handbook](book-index.md): what every feature is for and how it works, from VLANs to EVPN
+  multihoming, route leaking and RoCE, with a lab for each.
 - [Running in Docker](docker.md): the container image.
 - [Web UI](ui.md): the topology designer, live state, terminal, routing and reachability.
 - [Example topologies](examples.md): seven ready-made designs, from plain VLANs to EVPN with

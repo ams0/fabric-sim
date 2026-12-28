@@ -3,6 +3,20 @@
 sections:
   - title: Getting started
     pages: [index, getting-started, docker, ui]
+  - title: "Handbook: foundations"
+    pages: [book-index, book-labs, book-traces, book-vlans, book-gateways]
+  - title: "Handbook: redundant links"
+    pages: [book-lag, book-mclag, book-evpn-multihoming]
+  - title: "Handbook: routing"
+    pages: [book-bgp, book-ecmp, book-routing-policy]
+  - title: "Handbook: overlays and tenancy"
+    pages: [book-vxlan-evpn, book-tenant-vrfs, book-route-leaking, book-attached-hosts]
+  - title: "Handbook: security"
+    pages: [book-acls, book-srx, book-nat, book-logical-systems]
+  - title: "Handbook: GPU clusters"
+    pages: [book-roce, book-bare-metal]
+  - title: "Handbook: operations"
+    pages: [book-openconfig, book-failure-testing, book-glossary]
   - title: Topologies
     pages: [topologies, examples, generator]
   - title: Devices
