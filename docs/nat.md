@@ -14,7 +14,8 @@ As on Junos, for a packet arriving at the firewall:
 4. **Reverse static NAT** or **source NAT**.
 
 The firewall records a session. The reply is matched against it, translated back, and allowed
-statefully.
+statefully. Flows without NAT get a session too. A reply that arrives at a firewall without the session is
+dropped (`no session for the reply`).
 
 ## Source NAT
 

@@ -520,7 +520,8 @@ class Fabric:
         result: dict[str, Any] = {
             "source": s.describe(), "destination": str(d_ip), "protocol": protocol, "port": l4port,
             "reachable": ok, "forward": fwd, "return": [], "reason": reason, "path": segs,
-            "nat": [{k: (str(v) if v is not None and k != "types" else v) for k, v in x.items()} for x in sessions],
+            "nat": [{k: (str(v) if v is not None and k != "types" else v) for k, v in x.items()}
+                    for x in sessions if x["types"]],
         }
         if ok and target is not None and seen is not None:
             result["delivered"] = {"to": target.id, "src": str(seen.src), "dst": str(seen.dst), "port": seen.port}
@@ -776,7 +777,9 @@ class Fabric:
         if stateful_return:
             sess = next((x for x in sessions if x["fw"] == fw.name and x.get("system", "") == label
                          and x["nat_src"] == pkt.dst and x["nat_dst"] == pkt.src), None)
-            if sess is not None:
+            if sess is None:
+                return f"{name}: no session for the reply {pkt.src} -> {pkt.dst} (the request took another path)"
+            if sess["types"]:
                 work = Pkt(sess["orig_dst"], sess["orig_src"], pkt.proto, sess["orig_port"])
                 notes.append(f"reverse NAT {pkt.src}->{pkt.dst} becomes {work.src}->{work.dst}")
         else:
@@ -812,7 +815,7 @@ class Fabric:
             alive = [o for o in options if o[3]] or options
             if not alive:
                 return f"{name}: next-hop {nhs[0]} unresolved in routing-instance {ri}"
-            label, out, next_ip, _ = alive[pick(alive, work)]
+            _, out, next_ip, _ = alive[pick(alive, work)]
             ecmp_labels = [o[0] for o in alive] if len(alive) > 1 else []
         out_zone = fw.zone_of(out.unit or "")
         if not out_zone:
@@ -840,10 +843,10 @@ class Fabric:
         final, snote = self._snat(fw, in_zone, out_zone, out, work, system)
         if snote:
             notes.append(snote)
-        if final.src != pkt.src or final.dst != pkt.dst or final.port != pkt.port:
-            sessions.append({"fw": fw.name, "orig_src": pkt.src, "orig_dst": pkt.dst, "orig_port": pkt.port,
-                             "nat_src": final.src, "nat_dst": final.dst, "nat_port": final.port, "types": notes,
-                             **({"system": label} if label else {})})
+        # Every permitted flow has a session; "types" lists its translations, if any.
+        sessions.append({"fw": fw.name, "orig_src": pkt.src, "orig_dst": pkt.dst, "orig_port": pkt.port,
+                         "nat_src": final.src, "nat_dst": final.dst, "nat_port": final.port, "types": notes,
+                         **({"system": label} if label else {})})
         hop = {"device": fw.name,
                "action": f"{tag}policy {verdict['name']} ({in_zone} -> {out_zone}) permit, egress {out.unit}"
                + "".join(f"; {n}" for n in notes)}

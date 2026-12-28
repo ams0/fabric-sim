@@ -93,8 +93,8 @@ The walk:
    4. source NAT.
 4. Repeat until the packet is delivered, or stopped with a reason.
 5. If delivered, walk the **reply** from the destination back to the source it saw (after NAT).
-   It passes through the same firewall sessions statefully, and must arrive at the original
-   source.
+   A firewall lets the reply through only if it holds the session of the request. The reply must arrive
+   at the original source.
 
 The result:
 
