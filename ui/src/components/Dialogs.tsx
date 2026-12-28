@@ -229,6 +229,7 @@ export function ExamplesDialog({ onClose, onLoad }: { onClose: () => void; onLoa
                   <span className="example-title">{e.title}</span>
                   <span className="example-counts">
                     <span>{plural(e.counts.sonic, 'switch', 'switches')}</span><span>{plural(e.counts.srx, 'firewall')}</span><span>{plural(e.counts.gpu_node, 'GPU node')}</span>
+                    {e.counts.storage_server > 0 && <span>{plural(e.counts.storage_server, 'storage server')}</span>}
                   </span>
                 </button>
               </li>

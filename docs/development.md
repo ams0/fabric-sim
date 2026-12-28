@@ -5,7 +5,7 @@
 | Path | |
 |---|---|
 | `fabricsim/simulator.py` | loads a topology: devices and links |
-| `fabricsim/devices/` | `sonic.py` (CONFIG_DB, RESTCONF, CVL), `openconfig/` (writable OpenConfig, see below), `srx.py` + `junos_config.py` (config tree, RPCs, commit check), `gpu.py` (GPU nodes, hosts, Redfish, agent) |
+| `fabricsim/devices/` | `sonic.py` (CONFIG_DB, RESTCONF, CVL), `openconfig/` (writable OpenConfig, see below), `srx.py` + `junos_config.py` (config tree, RPCs, commit check), `gpu.py` (servers with Redfish and agent, GPU nodes, hosts), `storage.py` (storage servers) |
 | `fabricsim/fabric.py` | the fabric engine: L2 domains, L3 interfaces, routing, ACLs, firewall, NAT, traces |
 | `fabricsim/routing.py` | BGP / EVPN control plane |
 | `fabricsim/policy.py` | route maps: validation and evaluation |

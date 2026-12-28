@@ -1,8 +1,8 @@
 import { Fragment } from 'react'
 import { Handle, Position, type NodeProps, type Node } from '@xyflow/react'
-import { Cpu, Globe, Network, Shield } from 'lucide-react'
+import { Cpu, Globe, Network, Shield, HardDrive } from 'lucide-react'
 import type { DeviceSpec, DeviceStatus, NicRole } from '../types'
-import { deviceSubtitle, LINK_ROLES, ROLE_SHORT, type LinkRole } from '../topology'
+import { deviceSubtitle, LINK_ROLES, ROLE_SHORT, type LinkRole, diskCount, isServer } from '../topology'
 
 /** One interface as the canvas draws it: a square on the faceplate (switch ports, firewall ports, GPU NICs). */
 export type PortView = {
@@ -25,7 +25,7 @@ export type DeviceNodeData = {
 }
 export type DeviceNodeType = Node<DeviceNodeData, 'device'>
 
-const ICONS = { sonic: Network, srx: Shield, gpu_node: Cpu, host: Globe } as const
+const ICONS = { sonic: Network, srx: Shield, gpu_node: Cpu, storage_server: HardDrive, host: Globe } as const
 
 export function DeviceIcon({ type, size = 20 }: { type: DeviceSpec['type']; size?: number }) {
   const Icon = ICONS[type] ?? Globe
@@ -36,7 +36,7 @@ function statusOf(d: DeviceNodeData): { cls: string; label: string } {
   const s = d.status
   if (!s) return { cls: 'pending', label: 'not applied yet' }
   if (s.listen_error) return { cls: 'error', label: s.listen_error }
-  if (s.type === 'gpu_node') {
+  if (isServer(s.type)) {
     if (s.power_state !== 'On') return { cls: 'off', label: 'powered off' }
     if (s.os_state !== 'installed') return { cls: 'busy', label: `OS ${s.os_state}` }
   }
@@ -47,7 +47,7 @@ function statusOf(d: DeviceNodeData): { cls: string; label: string } {
 const ROLE: Record<string, string> = { SpineRouter: 'spine', LeafRouter: 'leaf', BorderLeaf: 'border' }
 
 // Card geometry, kept in step with .dnode in styles.css: port handles sit above/below their column.
-const NODE_WIDTH: Partial<Record<DeviceSpec['type'], number>> = { gpu_node: 170 }
+const NODE_WIDTH: Partial<Record<DeviceSpec['type'], number>> = { gpu_node: 170, storage_server: 170 }
 const CARD_W = 200
 const PAD_X = 12
 const GAP = 2 // .faceplate gap
@@ -73,7 +73,7 @@ export function DeviceNode({ data, selected }: NodeProps<DeviceNodeType>) {
   const st = statusOf(data)
   const up = status ? status.interfaces.filter((i) => i.oper_up).length : 0
   const role = spec.type === 'sonic' ? (spec.backend ? (spec.role === 'SpineRouter' ? 'backend spine' : /^rail/.test(spec.name) ? 'rail' : 'backend') : ROLE[spec.role ?? 'LeafRouter'] ?? 'switch')
-    : spec.type === 'srx' ? 'firewall' : spec.type === 'gpu_node' ? `${spec.gpus ?? 8} GPU` : 'host'
+    : spec.type === 'srx' ? 'firewall' : spec.type === 'gpu_node' ? `${spec.gpus ?? 8} GPU` : spec.type === 'storage_server' ? `${diskCount(spec)} disks` : 'host'
   const pct = data.linkCount ? Math.round((up / data.linkCount) * 100) : 0
   const width = NODE_WIDTH[spec.type] ?? CARD_W
   const { rows, cols } = faceplate(spec.type, ports.length)
@@ -117,12 +117,12 @@ export function DeviceNode({ data, selected }: NodeProps<DeviceNodeType>) {
             <span className="chip-s">{role}</span>
             {spec.nvlink_domain && <span className="chip-s chip-nvl" title={`NVLink domain ${spec.nvlink_domain}`}>{spec.nvlink_domain}</span>}
             {spec.port && !spec.nvlink_domain ? <span className="chip-s mono">:{spec.port}</span> : null}
-            {data.linkCount > 0 && spec.type !== 'gpu_node' &&
+            {data.linkCount > 0 && !isServer(spec.type) &&
               <span className="chip-s">{status ? `${up}/${data.linkCount}` : data.linkCount} links</span>}
           </div>
         </div>
       </div>
-      {spec.type === 'gpu_node' && byRole.size > 0 && (
+      {isServer(spec.type) && byRole.size > 0 && (
         <div className="dnode-roles">
           {LINK_ROLES.filter((r): r is NicRole => byRole.has(r as NicRole)).map((r) => {
             const c = byRole.get(r)!

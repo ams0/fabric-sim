@@ -47,7 +47,7 @@ def list_examples() -> list[dict[str, Any]]:
         except yaml.YAMLError:
             continue
         devs = spec.get("devices") or []
-        count = {t: sum(1 for x in devs if x.get("type") == t) for t in ("sonic", "srx", "gpu_node", "host")}
+        count = {t: sum(1 for x in devs if x.get("type") == t) for t in ("sonic", "srx", "gpu_node", "storage_server", "host")}
         out.append({"id": f.stem, "file": f.name, "name": spec.get("name", f.stem), "title": title,
                     "description": desc, "devices": len(devs), "links": len(spec.get("links") or []),
                     "counts": count})

@@ -42,13 +42,14 @@ the internet host on SSH `2230`. The internet host is always `203.0.113.10`.
 
 ## default
 
-What `fabric-sim serve` starts with: 8 servers with 8× B300 each.
+What `fabric-sim serve` starts with: 8 servers with 8× B300 each, and a [storage server](storage-servers.md).
 
 ```
    BACKEND     backend1 ======== 32 x 800G LAG ======== backend2
                rails 1-4 (rdma0-3)                      rails 5-8 (rdma4-7)
 
                gpu01  gpu02  gpu03  ...  gpu08          8 x B300 each
+               storage1                                 24 x 15.36 TB, frontend only
 
    FRONTEND    eth0, 200G                               eth1, 200G
                leaf1 ======= 2x eBGP unnumbered ======= leaf2
@@ -57,13 +58,13 @@ What `fabric-sim serve` starts with: 8 servers with 8× B300 each.
 - **Backend:** each of the 64 GPUs has its own 800G NIC. Each SN5600 takes 32 of them, and its other 32 ports
   go to the other switch, so the fabric is non-blocking. Every rail is a VLAN and subnet with its gateway on the
   switch, and BGP connects the two: any GPU reaches any GPU, [lossless](roce.md).
-- **Frontend:** `bond0` of every server has one 200G cable to each leaf. The leaves share an Ethernet segment per
+- **Frontend:** `bond0` of every server, `storage1` included, has one 200G cable to each leaf. The leaves share an Ethernet segment per
   bond ([EVPN multihoming](lag-mclag.md#evpn-multihoming)), without a peer link. Both have the gateway
   `10.100.0.1`, and VLAN 100 is stretched between them over VXLAN.
 - **Not in it:** tenants, firewalls and internet. The frontend and backend are not connected to each other.
 
 **Expect:** in RoCE mode with the filter `rdma`, everything reachable and 100% lossless; in ICMP mode, all servers
-reach each other on `bond0`. **Try:** unplug `gpu01`'s cable to `leaf1` and trace `gpu01` → `gpu02`: the bond
+and `storage1` reach each other on `bond0`. **Try:** unplug `gpu01`'s cable to `leaf1` and trace `gpu01` → `gpu02`: the bond
 carries on over `leaf2`.
 
 ## starter

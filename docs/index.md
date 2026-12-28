@@ -12,6 +12,7 @@ Your software talks to the simulated devices exactly as it would talk to real on
 | SONiC switch | management-framework RESTCONF (`sonic-*` YANG), gNMI, SONiC CLI over SSH |
 | Juniper SRX | Junos REST API (`/rpc/...`), NETCONF over SSH (works with PyEZ / ncclient), Junos CLI over SSH |
 | GPU node | Redfish BMC, a host agent API, a Linux shell over SSH (`nvidia-smi`, `ip`, bonds, `mlnx_qos`) |
+| [Storage server](storage-servers.md) | the same as a GPU node, with drives in Redfish, `lsblk` and `nvme list` |
 | host | a Linux shell and the agent API (stands in for the internet, storage, ...) |
 
 ## The fabric engine

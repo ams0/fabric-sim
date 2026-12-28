@@ -18,7 +18,7 @@ from . import __version__
 from .catalog import catalog
 from .docs import page as doc_page, toc as doc_toc, unreleased
 from .examples import list_examples, load_example
-from .devices.gpu import EndpointDevice, GpuNode
+from .devices.gpu import EndpointDevice, Server
 from .devices.srx import SrxFirewall
 from .generator import generate
 from .runtime import DeviceRouter, Runtime
@@ -155,8 +155,8 @@ def build_control_app(target: Simulator | Runtime) -> FastAPI:
     @app.post("/sim/devices/{name}/power")
     async def power(name: str, body: dict[str, Any] = Body(...)):
         d = dev_or_404(name)
-        if not isinstance(d, GpuNode):
-            raise HTTPException(400, "power control is only available for gpu_node devices")
+        if not isinstance(d, Server):
+            raise HTTPException(400, "power control is only available for gpu_node and storage_server devices")
         action = {"on": "On", "off": "ForceOff", "cycle": "PowerCycle"}.get(str(body.get("action")))
         if not action:
             raise HTTPException(400, "action must be on, off or cycle")

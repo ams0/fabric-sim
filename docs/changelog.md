@@ -7,9 +7,14 @@ image and the [online demo](https://ams0.github.io/fabric-sim/demo/) have on top
 ## Unreleased
 
 - **New default topology**: `fabric-sim serve` starts a configured pod of 8 servers with 8× B300, a lossless 800G
-  backend that joins all 64 GPUs, and a 200G frontend with EVPN multihoming. See [default](examples.md#default). The
+  backend that joins all 64 GPUs, a storage server, and a 200G frontend with EVPN multihoming. See [default](examples.md#default). The
   small unconfigured pod that was the default is now [`starter`](examples.md#starter): use `fabric-sim serve starter`
-  if your scripts expect `spine1` or `fw1`.
+  if your scripts expect `spine1` or `fw1`. The online demo starts with the new pod too.
+- **Storage servers**: a new device type, `storage_server`, with configurable disks and network. It has a BMC with the
+  drives in Redfish, power control, an agent and a shell with `lsblk` and `nvme list`. By default it has two 200G
+  cables to the frontend. See [Storage servers](storage-servers.md).
+- **Bonds and addresses in the inspector** for GPU nodes and storage servers. Auto-layout centres dual-homed servers
+  below their switches, and server rows no longer overlap.
 - **Mixed GPU pods**: *Generate* now takes groups of nodes, each with its own GPU model, GPUs per node, storage
   NICs and interconnect: none, RoCE, NVLink or NVLink + RoCE. See [Pod generator](generator.md#node-groups).
 - **Backend network designs**: one switch, one switch per rail, or rails with spines, addressed and configured for

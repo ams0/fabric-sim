@@ -20,7 +20,7 @@ sections:
   - title: Topologies
     pages: [topologies, examples, generator]
   - title: Devices
-    pages: [sonic, openconfig, srx, gpu-nodes, ssh-cli]
+    pages: [sonic, openconfig, srx, gpu-nodes, storage-servers, ssh-cli]
   - title: How the fabric works
     pages: [fabric-engine, routing, nat, lag-mclag, roce]
   - title: Building on fabric-sim

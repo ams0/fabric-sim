@@ -13,6 +13,8 @@ known gaps.
 - **IPv4 only.** IPv6 addresses are accepted in configuration but not forwarded.
 - **No congestion model.** RoCE checks verify the lossless *configuration* (PFC, buffers, ECN,
   MTU), not queue behaviour, PFC storms or DCQCN rates.
+- **Storage servers have disks, not storage.** No volumes, RAID, disk failures, I/O or file services; see
+  [Storage servers](storage-servers.md#what-isnt-modelled).
 - **NVLink is membership, not configuration.** Nodes in an `nvlink_domain` reach each other unless one is off.
   There are no NVLink partitions (the way to isolate tenants inside an NVL72 rack), NVLink switches, IMEX service or
   link failures, and AMD Infinity Fabric isn't shown.

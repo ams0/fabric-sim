@@ -52,7 +52,7 @@ should expect, plus a "Try:" experiment.
 
 | Example | Design | What it shows |
 |---|---|---|
-| `default` | 8 servers with 8× B300, 2 × 800G backend switches, 2 frontend leaves | 64 GPUs on a non-blocking lossless RoCE backend, servers dual-homed with EVPN multihoming |
+| `default` | 8 servers with 8× B300, 2 × 800G backend switches, 2 frontend leaves | 64 GPUs on a non-blocking lossless RoCE backend, servers and a storage server dual-homed with EVPN multihoming |
 | `starter` | 1 spine, 2 leaves, border firewall, 4 nodes | factory config: program it yourself (`examples/tenant_isolation.py`) |
 | `vlans-l2` | 2 L2 switches with an 802.1Q trunk, one firewall per tenant | firewall-on-a-stick gateways, SNAT, a DNAT-published inference endpoint |
 | `mclag-two-tier-fw` | MCLAG pair, 6 dual-homed nodes (LACP bonds) | internal firewall (tenant zones + shared storage) behind an edge NAT firewall; bond failover |
@@ -465,7 +465,7 @@ Sources and destinations can be `device`, `device:nic` or an IP address.
   tables, VXLAN underlay QoS.
 
 ## Writing topologies
-See `topologies/` for complete examples. Device fields are `name`, `type` (`sonic|srx|gpu_node|host`),
+See `topologies/` for complete examples. Device fields are `name`, `type` (`sonic|srx|gpu_node|storage_server|host`),
 `port`, `ssh_port`, `mgmt_ip`, `auth: {username, password, enabled}` and
 `ssh: {username, password}`. Each type also has its own options:
 * **sonic:** `hwsku` (sets the port count and speed), `version`, `role`, `ports`, `asn`,
@@ -474,6 +474,8 @@ See `topologies/` for complete examples. Device fields are `name`, `type` (`soni
   and ECN/WRED, on those ports)
 * **srx:** `model` (sets the interface list), `version`, `interfaces`, `netconf_port`,
   `initial_config` (set commands)
+* **storage_server:** `disks` (`{count, model, size_tb}`), and the server fields of `gpu_node`; see
+  [Storage servers](docs/storage-servers.md).
 * **gpu_node:**
   * GPUs: `gpu_model` and `gpus` (count), with `gpu_memory_mib` as an override
   * compute: `model` (server), `cpu_model`, `cpu_sockets`, `cpu_cores`, `memory_gib`

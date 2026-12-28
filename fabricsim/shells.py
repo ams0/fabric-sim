@@ -16,7 +16,7 @@ import time
 from typing import TYPE_CHECKING, Any, Callable
 
 from .devices import junos_config as jc
-from .devices.gpu import DEFAULT_NIC_QOS, EndpointDevice, GpuNode
+from .devices.gpu import DEFAULT_NIC_QOS, EndpointDevice, GpuNode, Server
 from .devices.sonic import VLAN_RE, RestconfError, SonicSwitch, l3_addresses
 from .devices.srx import LT_IFNAME, ROOT, SYSTEM_KEYS, SYSTEM_WORDS, JunosRpcError, SrxFirewall
 
@@ -872,7 +872,7 @@ class LinuxShell(Shell):
 
     def banner(self) -> str:
         ep = self.dev
-        osname = ep.os["image"] if isinstance(ep, GpuNode) else "Ubuntu 24.04 LTS"
+        osname = ep.os["image"] if isinstance(ep, Server) else "Ubuntu 24.04 LTS"
         return (f"Welcome to {osname} (GNU/Linux 6.8.0-49-generic x86_64)\n\n"
                 f" * Simulated by fabric-sim. Type 'help' for the supported commands.\n")
 
@@ -882,6 +882,7 @@ class LinuxShell(Shell):
     HELP = """Supported commands (simulated):
   hostname | whoami | uname -a | uptime | cat /etc/os-release | lscpu | free -g | nproc
   nvidia-smi [-L | topo -m | nvlink -s] | rocm-smi | lldpctl | ibv_devices
+  lsblk | nvme list
   ip [-br] addr|link [show [dev X]] | ip route
   ip addr add <cidr> dev <nic[.vlan]> | ip addr del <cidr> dev <nic> | ip addr flush dev <nic>
   ip route add default via <gw> [dev <nic>] | ip route del default
@@ -944,6 +945,10 @@ class LinuxShell(Shell):
             return self._nvidia_smi(argv[1:])
         if c == "rocm-smi":
             return self._rocm_smi()
+        if c == "lsblk":
+            return self._lsblk(), 0
+        if c == "nvme":
+            return self._nvme(argv[1:])
         if c == "lldpctl":
             out = ["-------------------------------------------------------------------------------",
                    "LLDP neighbors:", "-------------------------------------------------------------------------------"]
@@ -970,6 +975,30 @@ class LinuxShell(Shell):
             return self._traceroute(argv[1:])
         return f"{c}: command not found", 127
 
+    # ---- disks ---------------------------------------------------------------
+    def _lsblk(self) -> str:
+        def size(n: int) -> str:
+            x, units = float(n), iter("BKMGTP")
+            unit = next(units)
+            while x >= 1024:
+                x, unit = x / 1024, next(units)
+            return f"{x:.1f}".removesuffix(".0") + unit
+
+        disks = getattr(self.dev, "disks", [])
+        scsi = sum(d["type"] != "nvme" for d in disks)  # numbered after them, as a separate block major
+        rows = [[d["name"], f"259:{i - scsi}" if d["type"] == "nvme" else f"{8 if i < 16 else 64 + i // 16}:{i % 16 * 16}", "0",
+                 size(d["size_bytes"]), "0", "disk", ""]
+                for i, d in enumerate(sorted(disks, key=lambda d: d["type"] == "nvme"))]
+        return table(["NAME", "MAJ:MIN", "RM", "SIZE", "RO", "TYPE", "MOUNTPOINTS"], rows) if rows else ""
+
+    def _nvme(self, a: list[str]) -> tuple[str, int]:
+        if a != ["list"]:
+            return "usage: nvme list", 1
+        rows = [[f"/dev/{d['name']}", d["serial"], d["model"], "1",
+                 f"0.00 B / {d['size_bytes'] / 10**12:.2f} TB", "512 B + 0 B"]
+                for d in getattr(self.dev, "disks", []) if d["type"] == "nvme"]
+        return table(["Node", "SN", "Model", "Namespace", "Usage", "Format"], rows), 0
+
     # ---- helpers -------------------------------------------------------------
     def _nic(self, name: str) -> tuple[str, int | None]:
         base, _, vid = name.partition(".")
@@ -988,7 +1017,7 @@ class LinuxShell(Shell):
             return "", 0
         f = a[0]
         if f == "/etc/os-release":
-            img = ep.os["image"] if isinstance(ep, GpuNode) else "ubuntu-24.04"
+            img = ep.os["image"] if isinstance(ep, Server) else "ubuntu-24.04"
             ver = img.split("-")[-1]
             return f'PRETTY_NAME="{img}"\nNAME="{img.split("-")[0].capitalize()}"\nVERSION_ID="{ver}"\nID={img.split("-")[0]}', 0
         if f == "/etc/hostname":

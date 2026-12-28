@@ -1,9 +1,11 @@
 import { useState, type ReactNode } from 'react'
 import { Activity, Cable, Copy, ExternalLink, SquareTerminal, Trash2, X } from 'lucide-react'
 import { IS_DEMO } from '../transport'
-import type { BmcType, Catalog, DeviceSpec, DeviceStatus, LinkStatus, NicRole, NicSpec, TopologySpec } from '../types'
+import type { BmcType, BondSpec, Catalog, DeviceSpec, DeviceStatus, DiskGroup, LinkStatus, NicRole, NicSpec, TopologySpec } from '../types'
 import { DeviceIcon } from './DeviceNode'
-import { freePorts, interfacesFor, linkEnds, nicSpeedGbps, splitEnd, TYPE_LABEL } from '../topology'
+import {
+  capacity, diskCapacityTb, diskCount, freePorts, interfacesFor, isServer, linkEnds, nicSpeedGbps, splitEnd, TYPE_LABEL, withNics,
+} from '../topology'
 
 function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
   return (
@@ -82,7 +84,7 @@ export function DeviceInspector(p: DeviceProps) {
   const set = (patch: Partial<DeviceSpec>) => onChange({ ...d, ...patch })
   const cat = catalog?.types
   // factory BMC login of a GPU node (shown even before the topology is applied)
-  const factory = d.type === 'gpu_node' ? cat?.gpu_node.bmc_types[d.bmc ?? 'openbmc'] : undefined
+  const factory = isServer(d.type) ? cat?.gpu_node.bmc_types[d.bmc ?? 'openbmc'] : undefined
   const commitName = () => {
     const n = nameDraft.trim()
     if (n && n !== d.name && /^[A-Za-z0-9_.-]+$/.test(n) && !draft.devices.some((x) => x.name === n)) p.onRename(n)
@@ -206,12 +208,6 @@ export function DeviceInspector(p: DeviceProps) {
         const g = cat.gpu_node
         const info = g.gpu_models[d.gpu_model ?? 'H100']
         const bmc: BmcType = d.bmc ?? 'openbmc'
-        const bmcInfo = g.bmc_types[bmc] ?? g.bmc_types.openbmc
-        const pickBmc = (b: BmcType) => {
-          // firmware versions differ per BMC type; an iDRAC sits in a Dell PowerEdge
-          const model = b === 'idrac' && !String(d.model ?? info?.server ?? '').startsWith('PowerEdge') ? 'PowerEdge XE9680' : d.model
-          set({ bmc: b === 'openbmc' ? undefined : b, bmc_firmware: undefined, model })
-        }
         const pickModel = (m: string) => {
           const i = g.gpu_models[m]
           // switching GPU model resets platform defaults (count, server, CPU) to the catalog values
@@ -252,48 +248,25 @@ export function DeviceInspector(p: DeviceProps) {
                 ? `NVLink ${info.nvlink.version} between the GPUs of this server. Other servers are reached through its backend NICs.`
                 : 'No NVLink. Other servers are reached through its backend NICs.'}</p>
             )}
-            <h3>Server</h3>
-            <Field label="Server model">
-              <Select value={String(d.model ?? info?.server ?? g.server_models[0])} options={g.server_models}
-                      onChange={(v) => set({ model: v })} />
-            </Field>
-            <Field label="CPU model">
-              <Text value={d.cpu_model} placeholder={info?.cpu_model} onChange={(v) => set({ cpu_model: v || undefined })} />
-            </Field>
-            <div className="row3">
-              <Field label="Sockets">
-                <Text type="number" value={d.cpu_sockets} placeholder={String(info?.cpu_sockets ?? 2)} onChange={(v) => set({ cpu_sockets: num(v) })} />
-              </Field>
-              <Field label="Cores/socket">
-                <Text type="number" value={d.cpu_cores} placeholder={String(info?.cpu_cores ?? 56)} onChange={(v) => set({ cpu_cores: num(v) })} />
-              </Field>
-              <Field label="RAM (GiB)">
-                <Text type="number" value={d.memory_gib} placeholder="2048" onChange={(v) => set({ memory_gib: num(v) })} />
-              </Field>
-            </div>
-            <div className="row2">
-              <Field label="OS image">
-                <Select value={d.os ?? 'ubuntu-22.04'} options={g.os_images} onChange={(v) => set({ os: v })} />
-              </Field>
-              <Field label="Initial power">
-                <Select value={d.power ?? 'on'} options={['on', 'off']} onChange={(v) => set({ power: v })} />
-              </Field>
-            </div>
-            <div className="row2">
-              <Field label="BMC type" hint="Redfish layout, factory login and web console">
-                <select value={bmc} onChange={(e) => pickBmc(e.target.value as BmcType)}>
-                  {Object.entries(g.bmc_types).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
-                </select>
-              </Field>
-              <Field label="BMC firmware">
-                <Select value={d.bmc_firmware ?? bmcInfo.firmware[0]} options={bmcInfo.firmware}
-                        onChange={(v) => set({ bmc_firmware: v })} />
-              </Field>
-            </div>
-            <NicEditor device={d} catalog={catalog!} onChange={(nics) => set({ nics, nic_profile: undefined })} />
+            <ServerFields device={d} catalog={cat} models={g.server_models} dellModel="PowerEdge XE9680" memoryGib={2048}
+                          defaults={{ model: info?.server ?? g.server_models[0], cpu: info?.cpu_model, sockets: info?.cpu_sockets ?? 2, cores: info?.cpu_cores ?? 56 }}
+                          set={set} />
+            <NetworkFields device={d} catalog={catalog!} onChange={p.onChange} />
           </section>
         )
       })()}
+
+      {d.type === 'storage_server' && cat && (
+        <section>
+          <DiskEditor device={d} catalog={cat} onChange={(disks) => set({ disks })} />
+          <ServerFields device={d} catalog={cat} models={cat.storage_server.server_models} dellModel="PowerEdge R760" memoryGib={512}
+                        defaults={{ model: 'PowerEdge R760', cpu: cat.storage_server.cpu_model, sockets: cat.storage_server.cpu_sockets, cores: cat.storage_server.cpu_cores }}
+                        set={set} />
+          <NetworkFields device={d} catalog={catalog!} onChange={p.onChange} />
+          <p className="field-hint">The switch ports need configuration too: a VLAN, and for a bond over two switches an
+            MCLAG or an EVPN Ethernet segment.</p>
+        </section>
+      )}
 
       {d.type === 'host' && (
         <section>
@@ -319,7 +292,7 @@ export function DeviceInspector(p: DeviceProps) {
       )}
 
       <section>
-        <h3>{d.type === 'gpu_node' ? 'BMC login' : 'Credentials'}</h3>
+        <h3>{isServer(d.type) ? 'BMC login' : 'Credentials'}</h3>
         <div className="row2">
           <Field label="Username">
             <Text value={d.auth?.username} placeholder={live?.credentials?.username ?? factory?.username ?? 'default'}
@@ -330,7 +303,7 @@ export function DeviceInspector(p: DeviceProps) {
                   onChange={(v) => set({ auth: { ...d.auth, password: v || undefined } })} />
           </Field>
         </div>
-        {d.type === 'gpu_node' && factory && (
+        {isServer(d.type) && factory && (
           <p className="field-hint">
             {d.auth?.username || d.auth?.password ? 'Factory login' : 'Login'} for {factory.label}:{' '}
             <code>{factory.username}</code> / <code>{factory.password}</code>. Leave empty to keep it.
@@ -405,14 +378,14 @@ export function DeviceInspector(p: DeviceProps) {
             )}
             {live.credentials && (
               <>
-                <dt>{live.type === 'gpu_node' ? 'BMC login' : 'Login'}</dt>
+                <dt>{isServer(live.type) ? 'BMC login' : 'Login'}</dt>
                 <dd>
                   <code>{live.credentials.username}</code> / <code>{live.credentials.password}</code>
                   {live.bmc_label && <span className="muted"> · {live.bmc_label}</span>}
                 </dd>
               </>
             )}
-            {live.type === 'gpu_node' && !IS_DEMO && (
+            {isServer(live.type) && !IS_DEMO && (
               <>
                 <dt>BMC console</dt>
                 <dd>
@@ -431,7 +404,7 @@ export function DeviceInspector(p: DeviceProps) {
             )}
           </dl>
           <div className="btn-row">
-            {d.type === 'gpu_node' && (
+            {isServer(d.type) && (
               <>
                 <button className="btn small" onClick={() => p.onPower('on')}>Power on</button>
                 <button className="btn small" onClick={() => p.onPower('off')}>Power off</button>
@@ -496,6 +469,165 @@ interface LinkProps {
   onDelete: () => void
   onToggle: (up: boolean) => void
   onClose: () => void
+}
+
+/** Chassis, CPU, OS and BMC: the same for every kind of server. */
+function ServerFields({ device: d, catalog, models, dellModel, memoryGib, defaults, set }: {
+  device: DeviceSpec
+  catalog: Catalog['types']
+  models: string[]
+  dellModel: string // what an iDRAC sits in, if the server isn't a PowerEdge
+  memoryGib: number
+  defaults: { model: string; cpu?: string; sockets: number; cores: number }
+  set: (patch: Partial<DeviceSpec>) => void
+}) {
+  const g = catalog.gpu_node
+  const bmc: BmcType = d.bmc ?? 'openbmc'
+  const bmcInfo = g.bmc_types[bmc] ?? g.bmc_types.openbmc
+  const pickBmc = (b: BmcType) => {
+    // firmware versions differ per BMC type
+    const model = b === 'idrac' && !String(d.model ?? defaults.model).startsWith('PowerEdge') ? dellModel : d.model
+    set({ bmc: b === 'openbmc' ? undefined : b, bmc_firmware: undefined, model })
+  }
+  return (
+    <>
+      <h3>Server</h3>
+      <Field label="Server model">
+        <Select value={String(d.model ?? defaults.model)} options={models}
+                onChange={(v) => set({ model: v })} />
+      </Field>
+      <Field label="CPU model">
+        <Text value={d.cpu_model} placeholder={defaults.cpu} onChange={(v) => set({ cpu_model: v || undefined })} />
+      </Field>
+      <div className="row3">
+        <Field label="Sockets">
+          <Text type="number" value={d.cpu_sockets} placeholder={String(defaults.sockets)} onChange={(v) => set({ cpu_sockets: num(v) })} />
+        </Field>
+        <Field label="Cores/socket">
+          <Text type="number" value={d.cpu_cores} placeholder={String(defaults.cores)} onChange={(v) => set({ cpu_cores: num(v) })} />
+        </Field>
+        <Field label="RAM (GiB)">
+          <Text type="number" value={d.memory_gib} placeholder={String(memoryGib)} onChange={(v) => set({ memory_gib: num(v) })} />
+        </Field>
+      </div>
+      <div className="row2">
+        <Field label="OS image">
+          <Select value={d.os ?? 'ubuntu-22.04'} options={g.os_images} onChange={(v) => set({ os: v })} />
+        </Field>
+        <Field label="Initial power">
+          <Select value={d.power ?? 'on'} options={['on', 'off']} onChange={(v) => set({ power: v })} />
+        </Field>
+      </div>
+      <div className="row2">
+        <Field label="BMC type" hint="Redfish layout, factory login and web console">
+          <select value={bmc} onChange={(e) => pickBmc(e.target.value as BmcType)}>
+            {Object.entries(g.bmc_types).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+          </select>
+        </Field>
+        <Field label="BMC firmware">
+          <Select value={d.bmc_firmware ?? bmcInfo.firmware[0]} options={bmcInfo.firmware}
+                  onChange={(v) => set({ bmc_firmware: v })} />
+        </Field>
+      </div>
+    </>
+  )
+}
+
+function DiskEditor({ device: d, catalog, onChange }: {
+  device: DeviceSpec
+  catalog: Catalog['types']
+  onChange: (disks: DiskGroup[]) => void
+}) {
+  const models = catalog.storage_server.disk_models
+  const groups = d.disks ?? (catalog.storage_server.defaults.disks as DiskGroup[])
+  const upd = (i: number, patch: Partial<DiskGroup>) => onChange(groups.map((x, j) => (j === i ? { ...x, ...patch } : x)))
+  const first = Object.keys(models)[0]
+  return (
+    <div className="nic-editor">
+      <h3>Disks <span className="muted">({diskCount({ ...d, disks: groups })} · {capacity(diskCapacityTb({ ...d, disks: groups }))} raw)</span></h3>
+      <div className="nic-table">
+        <div className="nic-tr disk head"><span>Count</span><span>Model</span><span>TB</span><span /></div>
+        {groups.map((x, i) => {
+          const sizes = models[x.model]?.sizes_tb ?? []
+          const size = Number(x.size_tb ?? sizes[0])
+          return (
+            <div key={i} className="nic-tr disk">
+              <input type="number" min={0} max={128} value={x.count} aria-label="Number of disks" onChange={(e) => upd(i, { count: Number(e.target.value) })} />
+              <select value={x.model} aria-label="Disk model" onChange={(e) => upd(i, { model: e.target.value, size_tb: models[e.target.value]?.sizes_tb[0], type: undefined })}>
+                {Object.entries(models).map(([m, v]) => <option key={m} value={m}>{m} · {v.type === 'nvme' ? 'NVMe' : v.type.toUpperCase()}</option>)}
+                {!models[x.model] && <option value={x.model}>{x.model} (custom)</option>}
+              </select>
+              <select value={size} aria-label="Disk size in TB" onChange={(e) => upd(i, { size_tb: Number(e.target.value) })}>
+                {(sizes.includes(size) ? sizes : [size, ...sizes]).map((v) => <option key={v} value={v}>{v}</option>)}
+              </select>
+              <button className="icon-btn" title="Remove disks" aria-label="Remove disks" onClick={() => onChange(groups.filter((_, j) => j !== i))}>×</button>
+            </div>
+          )
+        })}
+      </div>
+      <div className="btn-row">
+        <button className="btn small" onClick={() => onChange([...groups, { count: 4, model: first, size_tb: models[first].sizes_tb[0] }])}>+ Disks</button>
+      </div>
+    </div>
+  )
+}
+
+const BOND_MODES: [string, string][] = [['802.3ad', 'LACP (802.3ad)'], ['active-backup', 'Active-backup'], ['balance-xor', 'Static (balance-xor)']]
+
+/** NICs, bonds, and the addresses of both. */
+function NetworkFields({ device: d, catalog, onChange }: { device: DeviceSpec; catalog: Catalog; onChange: (d: DeviceSpec) => void }) {
+  const nics: NicSpec[] = (d.nics?.length ? d.nics : interfacesFor(d, catalog)).map((n) => (typeof n === 'string' ? { name: n } : n))
+  const bonds = d.bonds ?? []
+  const bonded = new Set(bonds.flatMap((b) => b.members))
+  const free = nics.filter((n) => !bonded.has(n.name))
+  const setBonds = (next: BondSpec[]) => onChange({ ...d, bonds: next })
+  const updBond = (i: number, patch: Partial<BondSpec>) => setBonds(bonds.map((b, j) => (j === i ? { ...b, ...patch } : b)))
+  const updNic = (name: string, patch: Partial<NicSpec>) =>
+    onChange({ ...d, nic_profile: undefined, nics: nics.map((n) => (n.name === name ? { ...n, ...patch } : n)) })
+  const addBond = () => {
+    let i = 0
+    while (bonds.some((b) => b.name === `bond${i}`)) i++
+    const members = free.filter((n) => (n.role ?? 'frontend') === (free[0].role ?? 'frontend')).slice(0, 2).map((n) => n.name)
+    // the bond takes over the addresses of its NICs
+    onChange({ ...d, nic_profile: undefined, nics: nics.map((n) => (members.includes(n.name) ? { ...n, address: null, gateway: null } : n)),
+      bonds: [...bonds, { name: `bond${i}`, mode: '802.3ad', members }] })
+  }
+  const address = (name: string, x: { address?: string | null; gateway?: string | null }, upd: (patch: { address?: string | null; gateway?: string | null }) => void) => (
+    <div key={name} className="nic-tr addr">
+      <span className="mono">{name}</span>
+      <Text value={x.address} placeholder="10.0.0.11/24" onChange={(v) => upd({ address: v || null })} />
+      <Text value={x.gateway} placeholder="gateway" onChange={(v) => upd({ gateway: v || null })} />
+    </div>
+  )
+  return (
+    <>
+      <NicEditor device={d} catalog={catalog} onChange={(next) => onChange(withNics(d, next, nics.map((n) => n.name)))} />
+      <h3>Bonds</h3>
+      {bonds.map((b, i) => (
+        <div key={i} className="bond-row">
+          <b className="mono">{b.name}</b>
+          <select value={b.mode ?? '802.3ad'} aria-label={`Mode of ${b.name}`} onChange={(e) => updBond(i, { mode: e.target.value })}>
+            {BOND_MODES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+          <button className="icon-btn" title={`Remove ${b.name}`} aria-label={`Remove ${b.name}`} onClick={() => setBonds(bonds.filter((_, j) => j !== i))}>×</button>
+          <div className="bond-members">
+            {nics.filter((n) => b.members.includes(n.name) || !bonded.has(n.name)).map((n) => (
+              <label key={n.name}>
+                <input type="checkbox" checked={b.members.includes(n.name)} disabled={b.members.length === 1 && b.members.includes(n.name)}
+                       onChange={(e) => updBond(i, { members: e.target.checked ? [...b.members, n.name] : b.members.filter((m) => m !== n.name) })} /> {n.name}
+              </label>
+            ))}
+          </div>
+        </div>
+      ))}
+      {free.length > 1 && <div className="btn-row"><button className="btn small" onClick={addBond}>+ Bond</button></div>}
+      <h3>IP addresses</h3>
+      <div className="nic-table">
+        {bonds.map((b, i) => address(b.name, b, (patch) => updBond(i, patch)))}
+        {free.map((n) => address(n.name, n, (patch) => updNic(n.name, patch)))}
+      </div>
+    </>
+  )
 }
 
 function NicEditor({ device: d, catalog, onChange }: {
@@ -622,7 +754,7 @@ export function EmptyInspector({ draft, onAdd }: { draft: TopologySpec; onAdd: (
       <section>
         <h3>Add device</h3>
         <div className="palette">
-          {(['sonic', 'srx', 'gpu_node', 'host'] as const).map((t) => (
+          {(['sonic', 'srx', 'gpu_node', 'storage_server', 'host'] as const).map((t) => (
             <button key={t} className={`pal t-${t}`} onClick={() => onAdd(t)}>
               <DeviceIcon type={t} />
               {TYPE_LABEL[t]}

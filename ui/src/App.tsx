@@ -19,9 +19,9 @@ const DocsView = lazy(() => import('./components/DocsView').then((m) => ({ defau
 const TerminalDock = lazy(() => import('./components/Terminal').then((m) => ({ default: m.TerminalDock })))
 import {
   BookOpen, Braces, CircleCheck, Compass, GitFork, CircleDot, Cpu, Download, Globe, LayoutGrid, Network, Redo2, Rocket, RotateCcw, Route, Server,
-  LibraryBig, Palette, Shield, Sparkles, Tags, TriangleAlert, Undo2, Upload, Tag, Waypoints,
+  LibraryBig, Palette, Shield, Sparkles, Tags, TriangleAlert, Undo2, Upload, HardDrive, Tag, Waypoints,
 } from 'lucide-react'
-import { autoLayout, invalidLinks, linkEnds, needsLayout, newDevice, nicName, removeDevices, renameDevice, splitEnd } from './topology'
+import { autoLayout, cablesToFrontend, isServer, invalidLinks, linkEnds, needsLayout, newDevice, nicName, removeDevices, renameDevice, splitEnd } from './topology'
 
 type Tab = 'design' | 'devices' | 'routing' | 'reach' | 'docs'
 
@@ -300,8 +300,9 @@ export default function App() {
   const addDevice = (t: DeviceSpec['type']) => {
     const d = newDevice(draft, t, catalog)
     const xs = draft.devices.map((x) => x.ui?.x ?? 0)
-    d.ui = { x: (xs.length ? Math.max(...xs) : 0) + 220, y: t === 'gpu_node' || t === 'host' ? 400 : 220 }
-    setDraft({ ...draft, devices: [...draft.devices, d] })
+    d.ui = { x: (xs.length ? Math.max(...xs) : 0) + 220, y: isServer(t) || t === 'host' ? 400 : 220 }
+    const cables = t === 'storage_server' ? cablesToFrontend(draft, d, catalog) : []
+    setDraft({ ...draft, devices: [...draft.devices, d], links: [...draft.links, ...cables] })
     setSelection({ kind: 'device', name: d.name })
     setTab('design')
   }
@@ -409,6 +410,7 @@ export default function App() {
                   <button className="tb-btn" data-tip="Add SONiC switch" onClick={() => addDevice('sonic')}><Network size={17} /></button>
                   <button className="tb-btn" data-tip="Add SRX firewall" onClick={() => addDevice('srx')}><Shield size={17} /></button>
                   <button className="tb-btn" data-tip="Add GPU node" onClick={() => addDevice('gpu_node')}><Cpu size={17} /></button>
+                  <button className="tb-btn" data-tip="Add storage server" onClick={() => addDevice('storage_server')}><HardDrive size={17} /></button>
                   <button className="tb-btn" data-tip="Add host" onClick={() => addDevice('host')}><Globe size={17} /></button>
                 </div>
                 <div className="tb-group">

@@ -132,6 +132,20 @@ def nic_profile(name: str) -> list[dict[str, Any]]:
     return copy.deepcopy(NIC_PROFILES[name]["nics"])
 
 
+# Disk catalog: ``sizes_tb`` are the sizes on sale, the first being the default.
+DISK_MODELS: dict[str, dict[str, Any]] = {
+    "Samsung PM1743": {"vendor": "Samsung", "type": "nvme", "sizes_tb": [15.36, 7.68, 3.84, 1.92]},
+    "KIOXIA CM7-R": {"vendor": "KIOXIA", "type": "nvme", "sizes_tb": [15.36, 30.72, 7.68, 3.84, 1.92]},
+    "Solidigm D5-P5336": {"vendor": "Solidigm", "type": "nvme", "sizes_tb": [61.44, 122.88, 30.72, 15.36, 7.68]},
+    "Samsung PM893": {"vendor": "Samsung", "type": "ssd", "sizes_tb": [7.68, 3.84, 1.92, 0.96]},
+    "Seagate Exos X24": {"vendor": "Seagate", "type": "hdd", "sizes_tb": [24, 20, 16, 12]},
+}
+# A storage server as it comes: two frontend cables, bonded with LACP, and 24 NVMe disks.
+STORAGE_SERVER = {"server": "PowerEdge R760", "cpu": ("Intel(R) Xeon(R) Gold 6526Y", 2, 16)}
+STORAGE_NICS = [dict(FRONTEND, name=f"eth{i}") for i in range(2)]
+STORAGE_BOND = {"name": "bond0", "mode": "802.3ad", "members": ["eth0", "eth1"]}
+STORAGE_DISKS = [{"count": 24, "model": "Samsung PM1743", "size_tb": 15.36}]
+
 OS_IMAGES = ["ubuntu-22.04", "ubuntu-24.04", "rocky-9.4", "dgx-os-6.2"]
 BMC_FIRMWARE = ["1.02.10", "1.03.05", "2.01.00"]
 # BMC types a GPU node can have: Redfish resource IDs, factory login and firmware versions.
@@ -177,6 +191,15 @@ def catalog() -> dict[str, Any]:
                 "defaults": {"gpus": 8, "gpu_model": "H100", "os": "ubuntu-22.04", "power": "on",
                              "nics": [dict(FRONTEND)], "bmc": "openbmc", "bmc_firmware": "1.02.10"},
             },
+            "storage_server": {
+                "label": "Storage server",
+                "disk_models": DISK_MODELS,
+                "server_models": ["PowerEdge R760", "PowerEdge R7625", "PowerEdge R760xd2", "SSG-121E-NES24R"],
+                "cpu_model": STORAGE_SERVER["cpu"][0], "cpu_sockets": STORAGE_SERVER["cpu"][1],
+                "cpu_cores": STORAGE_SERVER["cpu"][2],
+                "defaults": {"model": STORAGE_SERVER["server"], "os": "ubuntu-24.04", "power": "on", "bmc": "idrac",
+                             "nics": STORAGE_NICS, "bonds": [STORAGE_BOND], "disks": STORAGE_DISKS},
+            },
             "host": {
                 "label": "Host / external endpoint",
                 "defaults": {"nics": [{"name": "eth0"}]},
@@ -200,5 +223,5 @@ def interfaces_for(spec: dict[str, Any]) -> list[str]:
         return [f"Ethernet{i * 4}" for i in range(n)]
     if t == "srx":
         return list(spec.get("interfaces") or SRX_MODELS.get(spec.get("model", "SRX4600"), SRX_MODELS["SRX4600"]))
-    nics = spec.get("nics") or (nic_profile(spec["nic_profile"]) if spec.get("nic_profile") else ["eth0"])
+    nics = spec.get("nics") or (nic_profile(spec["nic_profile"]) if spec.get("nic_profile") else STORAGE_NICS if t == "storage_server" else ["eth0"])
     return [n if isinstance(n, str) else n["name"] for n in nics]

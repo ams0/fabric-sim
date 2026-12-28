@@ -2,7 +2,7 @@
 import type { FromWorker, ToWorker } from './protocol'
 
 const PYODIDE = 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/'
-const EXAMPLE = 'evpn-irb-vrf' // configured from day 0, so there is something to explore at once
+const EXAMPLE = 'default' // what `fabric-sim serve` starts with
 
 interface PyChannel { send: (text: string) => void; close: () => void; destroy: () => void }
 interface PyReply { toJs: () => [number, string]; destroy: () => void }

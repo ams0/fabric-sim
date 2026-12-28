@@ -41,7 +41,7 @@ The floating toolbar contains:
 |---|---|
 | **Generate** | build a pod: groups of GPU nodes, a backend network and a leaf/spine frontend (see [Pod generator](generator.md)) |
 | **Examples** | load one of the [example topologies](examples.md), with its diagram and notes |
-| switch / firewall / GPU node / host | add a device of that type |
+| switch / firewall / GPU node / storage server / host | add a device of that type; a storage server comes cabled to the first two frontend leaves |
 | auto-layout, undo, redo | Ctrl+Z / Ctrl+Shift+Z work too |
 | port labels | show the interface names on cables |
 | import / export | load or save the topology as YAML |
@@ -65,13 +65,14 @@ With a device selected, the inspector has three tabs.
     loopback.
   - **SRX:** model (sets the interface list) and Junos version.
   - **GPU nodes:** GPU model and count, NVLink domain (GB200 and GB300), server, CPU and memory, the NICs (name, role, model,
-    speed, MTU), OS image and BMC firmware.
+    speed, MTU), bonds, IP addresses, OS image and BMC firmware.
+  - **Storage servers:** the disks, and the same server and network settings.
   - **Connect:** a copy-ready `ssh` command for the device. It shows the simulator host, because
     the management IP is simulated and not reachable.
 - **Live:** the running device.
   - **Status:** its endpoints, port states, and LAG/bond members with their LACP state.
   - **MCLAG:** domain state.
-  - **Actions:** a power switch (GPU nodes), "load RoCE QoS template" (SONiC), and the running
+  - **Actions:** a power switch (GPU nodes and storage servers), "load RoCE QoS template" (SONiC), and the running
     configuration.
 - **Cables:** the device's cables with their link state. Click one to open the cable inspector.
 

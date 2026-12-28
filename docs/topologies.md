@@ -42,7 +42,7 @@ Links get ids `link0`, `link1`, ... in order unless you give one; the id is what
 | Field | |
 |---|---|
 | `name` | unique device name (also its hostname) |
-| `type` | `sonic`, `srx`, `gpu_node` or `host` |
+| `type` | `sonic`, `srx`, `gpu_node`, `storage_server` or `host` |
 | `port` | the device's own HTTP port (vendor API). Optional: the device is always reachable under `/devices/<name>` on the control port |
 | `ssh_port` | port of the device's CLI over SSH |
 | `mgmt_ip` | management address shown in the device's own data (LLDP, `show` output). Simulated and not reachable: connect to the simulator host instead |
@@ -170,6 +170,16 @@ bonds:
 ```
 
 Modes are `802.3ad` (LACP), `active-backup` and `balance-xor`. See [LAG and MCLAG](lag-mclag.md).
+
+## `storage_server`
+
+The server fields of a `gpu_node` (NICs, bonds, BMC, CPU, memory, OS, power), and:
+
+| Field | Default | |
+|---|---|---|
+| `disks` | 24 × 15.36 TB NVMe | groups of disks: `{count, model, size_tb, type}`; see [Storage servers](storage-servers.md#disks) |
+| `nics`, `bonds` | 2 × 200G frontend in `bond0` | the bond is only there when `nics` isn't set |
+| `memory_gib` | 512 | |
 
 ## `host`
 

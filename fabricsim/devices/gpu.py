@@ -1,7 +1,7 @@
-"""Simulated GPU servers (Redfish BMC + in-band host agent) and generic hosts.
+"""Simulated servers (Redfish BMC + in-band host agent), GPU nodes and generic hosts.
 
-GPU node APIs
--------------
+Server APIs (GPU nodes, and storage servers in storage.py)
+----------------------------------------------------------
 Out-of-band, DMTF Redfish (what a GPUaaS control plane uses to power-cycle,
 PXE/virtual-media boot and inventory a server)::
 
@@ -65,11 +65,16 @@ class EndpointDevice(Device):
     type = "host"
     default_ssh_username = "ubuntu"
     default_ssh_password = "ubuntu"
+    default_nics: list[Any] = ["eth0"]  # of a device whose spec has no NICs, with these bonds
+    default_bonds: list[dict[str, Any]] = []
 
     def reset(self) -> None:
         nic_specs = self.spec.get("nics")
+        bond_specs = self.spec.get("bonds")
+        if bond_specs is None and not nic_specs and not self.spec.get("nic_profile"):
+            bond_specs = self.default_bonds
         if not nic_specs:
-            nic_specs = nic_profile(self.spec["nic_profile"]) if self.spec.get("nic_profile") else ["eth0"]
+            nic_specs = nic_profile(self.spec["nic_profile"]) if self.spec.get("nic_profile") else self.default_nics
         self.nics: dict[str, dict[str, Any]] = {}
         for i, n in enumerate(nic_specs):
             if isinstance(n, str):
@@ -99,7 +104,7 @@ class EndpointDevice(Device):
                 "qos": dict(DEFAULT_NIC_QOS, **(n.get("qos") or {})),
             }
         self.bonds: dict[str, dict[str, Any]] = {}
-        for b in self.spec.get("bonds") or []:
+        for b in bond_specs or []:
             self.set_bond(b["name"], b, http=False)
 
     def export_state(self) -> dict[str, Any]:
@@ -364,9 +369,14 @@ def _service_tag(name: str) -> str:
     return "".join(digits[(n >> (5 * i)) % len(digits)] for i in range(7))
 
 
-class GpuNode(EndpointDevice):
-    type = "gpu_node"
+class Server(EndpointDevice):
+    """A server with a Redfish BMC, power control and an operating system."""
+
     default_username = "root"
+    label = "Server"
+    default_memory_gib = 256
+    default_server = "SYS-821GE-TNHR"
+    default_dell_server = "PowerEdge XE9680"  # with an iDRAC, if the server isn't a PowerEdge
 
     @property  # type: ignore[override]
     def default_password(self) -> str:
@@ -380,37 +390,13 @@ class GpuNode(EndpointDevice):
             raise ConfigError(f"{self.name}: unknown bmc {self.bmc!r} (use {', '.join(BMC_TYPES)})")
         self.bmc_info = BMC_TYPES[self.bmc]
         self.bmc_firmware = str(self.spec.get("bmc_firmware") or self.bmc_info["firmware"][0])
-        model = str(self.spec.get("gpu_model", "H100"))
-        info = GPU_CATALOG.get(model, {"name": model, "vendor": "NVIDIA", "arch": "custom", "memory_mib": 81920,
-                                       "tdp_w": 700, "per_node": 8, "cpu": ("Intel(R) Xeon(R) Platinum 8480+", 2, 56),
-                                       "nvlink": None})
-        count = int(self.spec.get("gpus", info["per_node"]))
-        if not 0 <= count <= 72:
-            raise ConfigError(f"{self.name}: gpus must be between 0 and 72")
-        self.gpu_model = model
-        self.gpu_info = info
-        self.nvlink_domain = str(self.spec["nvlink_domain"]) if self.spec.get("nvlink_domain") else None
-        mem = int(self.spec.get("gpu_memory_mib", info["memory_mib"]))
-        self.gpus = [{
-            "index": i,
-            "name": info["name"],
-            "vendor": info["vendor"],
-            "architecture": info["arch"],
-            "uuid": "GPU-" + uuid_for(self.name, "gpu", str(i)),
-            "serial": f"{self.serial}{i:02d}",
-            "pci_bus_id": f"0000:{0x18 + i * 0x10:02X}:00.0",
-            "memory_total_mib": mem,
-            "memory_used_mib": 0,
-            "utilization_pct": 0,
-            "temperature_c": 34,
-            "power_limit_w": info["tdp_w"],
-            "power_draw_w": round(info["tdp_w"] * 0.1, 1),
-        } for i in range(count)]
-        cpu_model, cpu_sockets, cpu_cores = info["cpu"]
+        self.gpus: list[dict[str, Any]] = []
+        self.disks: list[dict[str, Any]] = []
+        cpu_model, cpu_sockets, cpu_cores = self.reset_hardware()
         self.cpu_model = self.spec.get("cpu_model", cpu_model)
         self.cpu_sockets = int(self.spec.get("cpu_sockets", cpu_sockets))
         self.cpu_cores = int(self.spec.get("cpu_cores", cpu_cores))
-        self.memory_gib = int(self.spec.get("memory_gib", 2048))
+        self.memory_gib = int(self.spec.get("memory_gib", self.default_memory_gib))
         self.power_state = "On" if str(self.spec.get("power", "on")).lower() == "on" else "Off"
         self.boot = {"BootSourceOverrideEnabled": "Disabled", "BootSourceOverrideTarget": "None",
                      "BootSourceOverrideMode": "UEFI"}
@@ -424,6 +410,10 @@ class GpuNode(EndpointDevice):
         self.bios = {k: v[0] for k, v in IDRAC_BIOS.items()} if self.bmc == "idrac" else {}
         self.bios_pending: dict[str, str] = {}
         self.jobs: dict[str, dict[str, Any]] = {}
+
+    def reset_hardware(self) -> tuple[str, int, int]:
+        """Build what is specific to this kind of server; returns its CPU model, sockets and cores per socket."""
+        raise NotImplementedError
 
     def export_state(self) -> dict[str, Any]:
         s = super().export_state()
@@ -443,9 +433,6 @@ class GpuNode(EndpointDevice):
                 if k in state:
                     setattr(self, k, copy.deepcopy(state[k]))
 
-    def system_description(self) -> str:
-        return f"{self.os.get('image')} ({len(self.gpus)}x {self.gpu_model})"
-
     def os_state(self) -> str:
         if self.os["state"] == "installing" and time.time() >= self.os["ready_at"]:
             self.os["state"] = "installed"
@@ -453,24 +440,6 @@ class GpuNode(EndpointDevice):
 
     def is_operational(self) -> bool:
         return self.power_state == "On" and self.os_state() == "installed"
-
-    def nvlink_info(self) -> dict[str, Any] | None:
-        """NVLink of each GPU, and the domain (NVL72 rack) it spans; None if the GPUs have none."""
-        nv = self.gpu_info.get("nvlink")
-        if not nv or not self.gpus:
-            return None
-        return {"version": nv["version"], "links_per_gpu": nv["links"], "gbytes_per_s_per_link": nv["link_gbs"],
-                "domain": self.nvlink_domain,
-                "nodes": [d.name for d in self.sim.devices.values() if self.nvlink_domain is not None
-                          and getattr(d, "nvlink_domain", None) == self.nvlink_domain] or [self.name]}
-
-    def agent_info(self) -> dict[str, Any]:
-        return {"hostname": self.name, "os": self.os["image"], "gpus": len(self.gpus),
-                "gpu_model": self.gpu_model, "gpu_name": self.gpu_info["name"],
-                **({"driver_version": "6.10.5", "rocm_version": "6.3.1"} if self.gpu_info["vendor"] == "AMD"
-                   else {"driver_version": "570.124.06", "cuda_version": "12.8"}),
-                "cpu_model": self.cpu_model, "cpu_sockets": self.cpu_sockets, "cpu_cores": self.cpu_cores,
-                "memory_gib": self.memory_gib, "nvlink": self.nvlink_info()}
 
     # ---- event log -------------------------------------------------------
     def log(self, message: str, severity: str = "OK") -> None:
@@ -564,12 +533,15 @@ class GpuNode(EndpointDevice):
                 "chassis": f"/redfish/v1/Chassis/{b['chassis']}", "media": f"{m}/VirtualMedia/{b['media']}",
                 "sel": f"{m}/LogServices/{b['sel']}"}
 
+    def server_type(self) -> str:
+        return self.default_server
+
     def server_model(self) -> str:
         if self.spec.get("model"):
             return str(self.spec["model"])
-        server = self.gpu_info.get("server", "SYS-821GE-TNHR")
+        server = self.server_type()
         if self.bmc == "idrac" and not str(server).startswith("PowerEdge"):
-            return "PowerEdge XE9680"
+            return self.default_dell_server
         return server
 
     def serial_number(self) -> str:
@@ -601,6 +573,7 @@ class GpuNode(EndpointDevice):
             "MemorySummary": {"TotalSystemMemoryGiB": self.memory_gib},
             "Processors": {"@odata.id": f"{sp}/Processors"},
             "EthernetInterfaces": {"@odata.id": f"{sp}/EthernetInterfaces"},
+            **({"Storage": {"@odata.id": f"{sp}/Storage"}} if self.disks else {}),
             "Actions": {"#ComputerSystem.Reset": {
                 "target": f"{sp}/Actions/ComputerSystem.Reset",
                 "ResetType@Redfish.AllowableValues": ["On", "ForceOff", "GracefulShutdown", "ForceRestart",
@@ -668,7 +641,7 @@ class GpuNode(EndpointDevice):
 
     # ---- app -------------------------------------------------------------
     def build_app(self) -> FastAPI:
-        app = FastAPI(title=f"GPU node {self.name}",
+        app = FastAPI(title=f"{self.label} {self.name}",
                       description=f"Simulated Redfish BMC ({self.bmc_info['label']}) + host agent. "
                                   f"BMC web console at /")
         dev = self
@@ -920,23 +893,93 @@ class GpuNode(EndpointDevice):
             return {"@odata.id": C, "Id": dev.bmc_info["chassis"], "Name": "Chassis", "ChassisType": "RackMount",
                     "SerialNumber": dev.serial_number(), "PowerState": dev.power_state}
 
-        # in-band agent
-        @app.get("/agent/v1/gpus")
-        async def gpus():
-            if not dev.is_operational():
-                raise HTTPException(503, f"{dev.name}: host is not running")
-            return dev.gpus
-
+        self.add_hardware_routes(app, a)
         self.add_agent_routes(app)
         return app
+
+    def add_hardware_routes(self, app: FastAPI, auth: list[Any]) -> None:
+        """Routes for this kind of server's own hardware; ``auth`` are the dependencies of a Redfish route."""
+
+    def require_os(self) -> None:
+        if not self.is_operational():
+            raise HTTPException(503, f"{self.name}: host is not running")
 
     def summary(self) -> dict[str, Any]:
         s = super().summary()
         s.update(bmc=self.bmc, bmc_label=self.bmc_info["label"], bmc_firmware=self.bmc_firmware,
                  credentials={"username": self.username, "password": self.password} if self.auth_enabled else None,
                  power_state=self.power_state, os=self.os["image"], os_state=self.os_state(),
-                 gpus=len(self.gpus), gpu_model=self.gpu_model, gpu_name=self.gpu_info["name"],
-                 gpu_memory_mib=self.gpus[0]["memory_total_mib"] if self.gpus else 0,
                  cpu_model=self.cpu_model, cpu_sockets=self.cpu_sockets, cpu_cores=self.cpu_cores,
-                 memory_gib=self.memory_gib, nvlink=self.nvlink_info(), nics=list(self.nics.values()))
+                 memory_gib=self.memory_gib, nics=list(self.nics.values()))
+        return s
+
+
+class GpuNode(Server):
+    type = "gpu_node"
+    label = "GPU node"
+    default_memory_gib = 2048
+
+    def reset_hardware(self) -> tuple[str, int, int]:
+        model = str(self.spec.get("gpu_model", "H100"))
+        info = GPU_CATALOG.get(model, {"name": model, "vendor": "NVIDIA", "arch": "custom", "memory_mib": 81920,
+                                       "tdp_w": 700, "per_node": 8, "cpu": ("Intel(R) Xeon(R) Platinum 8480+", 2, 56),
+                                       "nvlink": None})
+        count = int(self.spec.get("gpus", info["per_node"]))
+        if not 0 <= count <= 72:
+            raise ConfigError(f"{self.name}: gpus must be between 0 and 72")
+        self.gpu_model = model
+        self.gpu_info = info
+        self.nvlink_domain = str(self.spec["nvlink_domain"]) if self.spec.get("nvlink_domain") else None
+        mem = int(self.spec.get("gpu_memory_mib", info["memory_mib"]))
+        self.gpus = [{
+            "index": i,
+            "name": info["name"],
+            "vendor": info["vendor"],
+            "architecture": info["arch"],
+            "uuid": "GPU-" + uuid_for(self.name, "gpu", str(i)),
+            "serial": f"{self.serial}{i:02d}",
+            "pci_bus_id": f"0000:{0x18 + i * 0x10:02X}:00.0",
+            "memory_total_mib": mem,
+            "memory_used_mib": 0,
+            "utilization_pct": 0,
+            "temperature_c": 34,
+            "power_limit_w": info["tdp_w"],
+            "power_draw_w": round(info["tdp_w"] * 0.1, 1),
+        } for i in range(count)]
+        return info["cpu"]
+
+    def system_description(self) -> str:
+        return f"{self.os.get('image')} ({len(self.gpus)}x {self.gpu_model})"
+
+    def server_type(self) -> str:
+        return self.gpu_info.get("server", self.default_server)
+
+    def nvlink_info(self) -> dict[str, Any] | None:
+        """NVLink of each GPU, and the domain (NVL72 rack) it spans; None if the GPUs have none."""
+        nv = self.gpu_info.get("nvlink")
+        if not nv or not self.gpus:
+            return None
+        return {"version": nv["version"], "links_per_gpu": nv["links"], "gbytes_per_s_per_link": nv["link_gbs"],
+                "domain": self.nvlink_domain,
+                "nodes": [d.name for d in self.sim.devices.values() if self.nvlink_domain is not None
+                          and getattr(d, "nvlink_domain", None) == self.nvlink_domain] or [self.name]}
+
+    def agent_info(self) -> dict[str, Any]:
+        return {"hostname": self.name, "os": self.os["image"], "gpus": len(self.gpus),
+                "gpu_model": self.gpu_model, "gpu_name": self.gpu_info["name"],
+                **({"driver_version": "6.10.5", "rocm_version": "6.3.1"} if self.gpu_info["vendor"] == "AMD"
+                   else {"driver_version": "570.124.06", "cuda_version": "12.8"}),
+                "cpu_model": self.cpu_model, "cpu_sockets": self.cpu_sockets, "cpu_cores": self.cpu_cores,
+                "memory_gib": self.memory_gib, "nvlink": self.nvlink_info()}
+
+    def add_hardware_routes(self, app: FastAPI, auth: list[Any]) -> None:
+        @app.get("/agent/v1/gpus")
+        async def gpus():
+            self.require_os()
+            return self.gpus
+
+    def summary(self) -> dict[str, Any]:
+        s = super().summary()
+        s.update(gpus=len(self.gpus), gpu_model=self.gpu_model, gpu_name=self.gpu_info["name"],
+                 gpu_memory_mib=self.gpus[0]["memory_total_mib"] if self.gpus else 0, nvlink=self.nvlink_info())
         return s

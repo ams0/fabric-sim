@@ -4,7 +4,7 @@ import { IS_DEMO } from '../transport'
 import type { DeviceType, NicSpec, SimStatus } from '../types'
 import { DeviceIcon } from './DeviceNode'
 import { CopyCmd } from './Inspector'
-import { TYPE_LABEL } from '../topology'
+import { TYPE_LABEL, capacity, isServer } from '../topology'
 
 function nicLine(nics: NicSpec[]): string {
   const g = new Map<number, number>()
@@ -15,7 +15,7 @@ function nicLine(nics: NicSpec[]): string {
   return [...g].map(([s, c]) => `${c}×${s}G`).join(' + ')
 }
 
-const TYPES: DeviceType[] = ['sonic', 'srx', 'gpu_node', 'host']
+const TYPES: DeviceType[] = ['sonic', 'srx', 'gpu_node', 'storage_server', 'host']
 
 export function DevicesView({ status, onOpen, toast, onTerminal }: {
   status: SimStatus | null
@@ -75,9 +75,10 @@ export function DevicesView({ status, onOpen, toast, onTerminal }: {
                 d.type === 'sonic' ? `${d.hwsku} · SONiC ${d.version}`
                   : d.type === 'srx' ? `${d.model} · Junos ${d.version}`
                     : d.type === 'gpu_node' ? `${d.gpus}× ${d.gpu_name ?? d.gpu_model} · ${nicLine(d.nics ?? [])} · ${d.bmc_label ?? 'BMC'}`
+                      : d.type === 'storage_server' ? `${d.disks?.length ?? 0} disks, ${capacity(d.capacity_tb ?? 0)} · ${nicLine(d.nics ?? [])} · ${d.bmc_label ?? 'BMC'}`
                       : (d.nics ?? []).map((n) => n.address).filter(Boolean).join(', ')
               const [stCls, stLabel] =
-                d.type === 'gpu_node'
+                isServer(d.type)
                   ? d.power_state !== 'On' ? ['off', 'Powered off'] : d.os_state !== 'installed' ? ['busy', `OS ${d.os_state}`] : ['ok', d.os ?? 'Running']
                   : d.type === 'srx' && d.uncommitted_changes ? ['busy', 'Uncommitted'] : d.listen_error ? ['error', 'Port error'] : ['ok', 'Running']
               return (
@@ -105,7 +106,7 @@ export function DevicesView({ status, onOpen, toast, onTerminal }: {
                     {d.listening_port && <span className="api"><span className="tag">HTTP</span><code>:{d.listening_port}</code></span>}
                     {d.listening?.netconf && <span className="api"><span className="tag">NETCONF</span><code>:{d.listening.netconf}</code></span>}
                     {d.listening?.gnmi && <span className="api"><span className="tag">gNMI</span><code>:{d.listening.gnmi}</code></span>}
-                    {d.type === 'gpu_node' && !IS_DEMO && (
+                    {isServer(d.type) && !IS_DEMO && (
                       <a href={d.listening_port ? `http://${host}:${d.listening_port}/` : `/devices/${d.name}/`} target="_blank"
                          rel="noreferrer" className="api-docs" title={`${d.bmc_label ?? 'BMC'} web console`}>BMC console <ExternalLink size={12} /></a>
                     )}
@@ -113,7 +114,7 @@ export function DevicesView({ status, onOpen, toast, onTerminal }: {
                     </div>
                   </td>
                   <td className="small">
-                    {d.credentials ? <>{d.type === 'gpu_node' && <span className="muted">BMC </span>}<code>{d.credentials.username}:{d.credentials.password}</code></>
+                    {d.credentials ? <>{isServer(d.type) && <span className="muted">BMC </span>}<code>{d.credentials.username}:{d.credentials.password}</code></>
                       : <span className="muted">—</span>}
                     {d.ssh && d.credentials && d.ssh.username !== d.credentials.username &&
                       <div className="muted">ssh <code>{d.ssh.username}:{d.ssh.password}</code></div>}

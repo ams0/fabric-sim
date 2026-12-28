@@ -113,7 +113,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "examples":
         for e in list_examples():
             c = e["counts"]
-            print(f"{e['id']:<22} {c['sonic']:>2} sw {c['srx']:>2} fw {c['gpu_node']:>2} gpu  {e['title']}")
+            print(f"{e['id']:<22} {c['sonic']:>2} sw {c['srx']:>2} fw {c['gpu_node']:>2} gpu {c['storage_server']:>2} stor  {e['title']}")
         return
     path = args.topology
     if not Path(path).exists() and (ex := example_path(path)) is not None:

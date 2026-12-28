@@ -43,7 +43,7 @@ curl -s localhost:8080/sim/examples/evpn-vxlan | jq .spec \
 | `GET /sim/devices` | device summaries |
 | `GET /sim/devices/{name}` | one device: ports, credentials, interfaces, and per type the hardware, power and OS state, GPUs and NICs |
 | `GET /sim/devices/{name}/config` | running configuration: `{"format": "config_db", "config_db": {...}}` for SONiC, `{"format": "junos-set", "committed": "...", "candidate": "..."}` for the SRX |
-| `POST /sim/devices/{name}/power` | GPU nodes: `{"action": "on" \| "off" \| "cycle"}` |
+| `POST /sim/devices/{name}/power` | GPU nodes and storage servers: `{"action": "on" \| "off" \| "cycle"}` |
 | `POST /sim/devices/{name}/roce-qos` | SONiC: load the lossless RoCE template on every cabled port, or `{"ports": [...]}` |
 | `WS /sim/devices/{name}/terminal?cols=80&rows=24` | the browser terminal (see below) |
 
@@ -52,7 +52,7 @@ curl -s localhost:8080/sim/examples/evpn-vxlan | jq .spec \
 | Method and path | |
 |---|---|
 | `POST /sim/links/{id}/down`, `POST /sim/links/{id}/up` | unplug or replug a cable; returns `{"id", "a", "b", "up"}` |
-| `POST /sim/devices/{name}/power` | power a GPU node off or on |
+| `POST /sim/devices/{name}/power` | power a GPU node or storage server off or on |
 
 Link ids are in `GET /sim/topology` (`link0`, `link1`, ... unless the topology names them). To
 shut a port administratively instead, use the device's own API (`PORT|EthernetN admin_status

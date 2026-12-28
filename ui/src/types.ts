@@ -1,4 +1,4 @@
-export type DeviceType = 'sonic' | 'srx' | 'gpu_node' | 'host'
+export type DeviceType = 'sonic' | 'srx' | 'gpu_node' | 'storage_server' | 'host'
 
 export type NicRole = 'frontend' | 'backend' | 'storage' | 'management'
 
@@ -13,6 +13,18 @@ export interface NicSpec {
   gateway?: string | null
   vlan?: number | null
 }
+
+export interface BondSpec {
+  name: string
+  mode?: string
+  members: string[]
+  address?: string | null
+  gateway?: string | null
+  [k: string]: unknown
+}
+
+export type DiskType = 'nvme' | 'ssd' | 'hdd'
+export interface DiskGroup { count: number; model: string; size_tb?: number; type?: DiskType }
 
 export interface DeviceSpec {
   name: string
@@ -45,6 +57,8 @@ export interface DeviceSpec {
   nvlink_domain?: string
   backend?: boolean
   nics?: (string | NicSpec)[]
+  bonds?: BondSpec[]
+  disks?: DiskGroup[]
   auth?: { username?: string; password?: string; enabled?: boolean }
   [k: string]: unknown
 }
@@ -82,6 +96,15 @@ export interface Catalog {
       os_images: string[]
       bmc_firmware: string[]
       bmc_types: Record<BmcType, BmcTypeInfo>
+      defaults: Record<string, unknown>
+    }
+    storage_server: {
+      label: string
+      disk_models: Record<string, { vendor: string; type: DiskType; sizes_tb: number[] }>
+      server_models: string[]
+      cpu_model: string
+      cpu_sockets: number
+      cpu_cores: number
       defaults: Record<string, unknown>
     }
     host: { label: string; defaults: Record<string, unknown> }
@@ -134,6 +157,8 @@ export interface MclagStatus {
 }
 
 export interface DeviceStatus {
+  disks?: { name: string; model: string; type: DiskType; size_bytes: number; health: string }[]
+  capacity_tb?: number
   name: string
   type: DeviceType
   port: number | null
@@ -292,7 +317,7 @@ export interface ExampleSummary {
   description: string
   devices: number
   links: number
-  counts: { sonic: number; srx: number; gpu_node: number; host: number }
+  counts: { sonic: number; srx: number; gpu_node: number; storage_server: number; host: number }
 }
 
 export interface Example {

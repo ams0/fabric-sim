@@ -1,4 +1,4 @@
-# B300 pod: 8 servers with 64 GPUs, an 800G RoCE backend and an EVPN multihomed frontend.
+# B300 pod: 64 GPUs in 8 servers, an 800G RoCE backend, a multihomed frontend and storage.
 #
 #   BACKEND (GPU to GPU, lossless RoCEv2, 800G)
 #       backend1 ======== 32 x 800G LAG ======== backend2
@@ -6,6 +6,8 @@
 #       rdma0-rdma3 of every server              rdma4-rdma7 of every server
 #
 #                gpu01  gpu02  gpu03  ...  gpu08        8 x B300 each
+#
+#                storage1                             24 x 15.36 TB NVMe, frontend only
 #
 #       eth0 of every server, 200G               eth1 of every server, 200G
 #         leaf1 ======= 2x eBGP unnumbered ======= leaf2
@@ -24,8 +26,8 @@
 # * One tenant, no firewall and no internet. The two networks are not connected to each other.
 #
 # Expected: 6 BGP sessions Established (Routing page). Reachability, protocol "RoCEv2", filter
-# "rdma": all 64 GPU NICs reach each other, 100% lossless. ICMP, filter "bond0": all 8 servers
-# reach each other; bond0 and rdma never do.
+# "rdma": all 64 GPU NICs reach each other, 100% lossless. ICMP, filter "bond0": the 8 GPU servers
+# and storage1 reach each other; bond0 and rdma never do.
 # Try: unplug gpu01's cable to leaf1 and trace gpu01 -> gpu02 again: the bond carries on over leaf2.
 name: b300-pod
 
@@ -71,7 +73,7 @@ devices:
       VLAN_INTERFACE:                 # the same gateway on both leaves
         Vlan100: {}
         "Vlan100|10.100.0.1/24": {}
-      PORTCHANNEL:                    # one per server; the same system_mac on both leaves
+      PORTCHANNEL:                    # one per server, storage1 last; the same system_mac on both leaves
         PortChannel1: {admin_status: up, system_mac: "f2:00:00:00:00:01"}
         PortChannel2: {admin_status: up, system_mac: "f2:00:00:00:00:02"}
         PortChannel3: {admin_status: up, system_mac: "f2:00:00:00:00:03"}
@@ -80,6 +82,7 @@ devices:
         PortChannel6: {admin_status: up, system_mac: "f2:00:00:00:00:06"}
         PortChannel7: {admin_status: up, system_mac: "f2:00:00:00:00:07"}
         PortChannel8: {admin_status: up, system_mac: "f2:00:00:00:00:08"}
+        PortChannel9: {admin_status: up, system_mac: "f2:00:00:00:00:09"}
       PORTCHANNEL_MEMBER:
         "PortChannel1|Ethernet0": {}
         "PortChannel2|Ethernet4": {}
@@ -89,6 +92,7 @@ devices:
         "PortChannel6|Ethernet20": {}
         "PortChannel7|Ethernet24": {}
         "PortChannel8|Ethernet28": {}
+        "PortChannel9|Ethernet32": {}
       EVPN_ETHERNET_SEGMENT:          # the same ESI on both leaves
         PortChannel1: {ifname: PortChannel1, esi: "00f20000f20000000001", esi_type: TYPE_0_OPERATOR_CONFIGURED}
         PortChannel2: {ifname: PortChannel2, esi: "00f20000f20000000002", esi_type: TYPE_0_OPERATOR_CONFIGURED}
@@ -98,6 +102,7 @@ devices:
         PortChannel6: {ifname: PortChannel6, esi: "00f20000f20000000006", esi_type: TYPE_0_OPERATOR_CONFIGURED}
         PortChannel7: {ifname: PortChannel7, esi: "00f20000f20000000007", esi_type: TYPE_0_OPERATOR_CONFIGURED}
         PortChannel8: {ifname: PortChannel8, esi: "00f20000f20000000008", esi_type: TYPE_0_OPERATOR_CONFIGURED}
+        PortChannel9: {ifname: PortChannel9, esi: "00f20000f20000000009", esi_type: TYPE_0_OPERATOR_CONFIGURED}
       VLAN_MEMBER:
         "Vlan100|PortChannel1": {tagging_mode: untagged}
         "Vlan100|PortChannel2": {tagging_mode: untagged}
@@ -107,6 +112,7 @@ devices:
         "Vlan100|PortChannel6": {tagging_mode: untagged}
         "Vlan100|PortChannel7": {tagging_mode: untagged}
         "Vlan100|PortChannel8": {tagging_mode: untagged}
+        "Vlan100|PortChannel9": {tagging_mode: untagged}
 
   - name: leaf2
     type: sonic
@@ -149,7 +155,7 @@ devices:
       VLAN_INTERFACE:                 # the same gateway on both leaves
         Vlan100: {}
         "Vlan100|10.100.0.1/24": {}
-      PORTCHANNEL:                    # one per server; the same system_mac on both leaves
+      PORTCHANNEL:                    # one per server, storage1 last; the same system_mac on both leaves
         PortChannel1: {admin_status: up, system_mac: "f2:00:00:00:00:01"}
         PortChannel2: {admin_status: up, system_mac: "f2:00:00:00:00:02"}
         PortChannel3: {admin_status: up, system_mac: "f2:00:00:00:00:03"}
@@ -158,6 +164,7 @@ devices:
         PortChannel6: {admin_status: up, system_mac: "f2:00:00:00:00:06"}
         PortChannel7: {admin_status: up, system_mac: "f2:00:00:00:00:07"}
         PortChannel8: {admin_status: up, system_mac: "f2:00:00:00:00:08"}
+        PortChannel9: {admin_status: up, system_mac: "f2:00:00:00:00:09"}
       PORTCHANNEL_MEMBER:
         "PortChannel1|Ethernet0": {}
         "PortChannel2|Ethernet4": {}
@@ -167,6 +174,7 @@ devices:
         "PortChannel6|Ethernet20": {}
         "PortChannel7|Ethernet24": {}
         "PortChannel8|Ethernet28": {}
+        "PortChannel9|Ethernet32": {}
       EVPN_ETHERNET_SEGMENT:          # the same ESI on both leaves
         PortChannel1: {ifname: PortChannel1, esi: "00f20000f20000000001", esi_type: TYPE_0_OPERATOR_CONFIGURED}
         PortChannel2: {ifname: PortChannel2, esi: "00f20000f20000000002", esi_type: TYPE_0_OPERATOR_CONFIGURED}
@@ -176,6 +184,7 @@ devices:
         PortChannel6: {ifname: PortChannel6, esi: "00f20000f20000000006", esi_type: TYPE_0_OPERATOR_CONFIGURED}
         PortChannel7: {ifname: PortChannel7, esi: "00f20000f20000000007", esi_type: TYPE_0_OPERATOR_CONFIGURED}
         PortChannel8: {ifname: PortChannel8, esi: "00f20000f20000000008", esi_type: TYPE_0_OPERATOR_CONFIGURED}
+        PortChannel9: {ifname: PortChannel9, esi: "00f20000f20000000009", esi_type: TYPE_0_OPERATOR_CONFIGURED}
       VLAN_MEMBER:
         "Vlan100|PortChannel1": {tagging_mode: untagged}
         "Vlan100|PortChannel2": {tagging_mode: untagged}
@@ -185,6 +194,7 @@ devices:
         "Vlan100|PortChannel6": {tagging_mode: untagged}
         "Vlan100|PortChannel7": {tagging_mode: untagged}
         "Vlan100|PortChannel8": {tagging_mode: untagged}
+        "Vlan100|PortChannel9": {tagging_mode: untagged}
 
   - name: backend1
     type: sonic
@@ -628,6 +638,19 @@ devices:
          address: 172.16.8.18/24, gateway: 172.16.8.1, qos: {trust: dscp, pfc: [3], ecn: true, roce_dscp: 26}}
     bonds:
       - {name: bond0, mode: 802.3ad, members: [eth0, eth1], address: 10.100.0.18/24, gateway: 10.100.0.1}
+  - name: storage1
+    type: storage_server
+    port: 9209
+    ssh_port: 2229
+    mgmt_ip: 192.168.1.9
+    bmc: idrac
+    nics:
+      - {name: eth0, role: frontend, model: BlueField-3 B3220, speed_gbps: 200}
+      - {name: eth1, role: frontend, model: BlueField-3 B3220, speed_gbps: 200}
+    bonds:
+      - {name: bond0, mode: 802.3ad, members: [eth0, eth1], address: 10.100.0.21/24, gateway: 10.100.0.1}
+    disks:
+      - {count: 24, model: Samsung PM1743, size_tb: 15.36}
 
 links:
   - [leaf1:Ethernet120, leaf2:Ethernet120]
@@ -648,6 +671,8 @@ links:
   - [gpu07:eth1, leaf2:Ethernet24]
   - [gpu08:eth0, leaf1:Ethernet28]
   - [gpu08:eth1, leaf2:Ethernet28]
+  - [storage1:eth0, leaf1:Ethernet32]
+  - [storage1:eth1, leaf2:Ethernet32]
   - [gpu01:rdma0, backend1:Ethernet0]
   - [gpu01:rdma1, backend1:Ethernet32]
   - [gpu01:rdma2, backend1:Ethernet64]
