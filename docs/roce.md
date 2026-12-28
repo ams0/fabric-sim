@@ -54,7 +54,8 @@ You rarely want to write the QoS tables by hand. fabric-sim ships a reference te
 
 Load it with any of:
 - **Topology:** `roce_qos: [Ethernet0, Ethernet4]` (or `all`) on a SONiC device;
-- **Generator:** `fabric-sim generate --backend-fabric --roce-qos`;
+- **Generator:** every [backend design](generator.md#backend-designs) has it, and so does
+  `fabric-sim generate --backend-fabric --roce-qos`;
 - **UI:** the inspector's Live tab, *Apply RoCE QoS template*;
 - **API:** `POST /sim/devices/<switch>/roce-qos`: every cabled port, or `{"ports": [...]}`.
 

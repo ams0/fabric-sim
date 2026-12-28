@@ -10,6 +10,7 @@ from typing import Any
 
 import yaml
 
+from . import nvlink
 from .devices import DEVICE_TYPES, Device
 from .fabric import Fabric
 
@@ -79,6 +80,8 @@ class Simulator:
         for link in self.links:
             self._peers[link.a] = link
             self._peers[link.b] = link
+        if (problem := nvlink.check(self)) is not None:
+            raise TopologyError(problem)
 
     def peer(self, dev: str, port: str) -> tuple[str, str] | None:
         link = self._peers.get((dev, port))

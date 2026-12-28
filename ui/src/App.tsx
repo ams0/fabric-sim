@@ -19,7 +19,7 @@ const DocsView = lazy(() => import('./components/DocsView').then((m) => ({ defau
 const TerminalDock = lazy(() => import('./components/Terminal').then((m) => ({ default: m.TerminalDock })))
 import {
   BookOpen, Braces, CircleCheck, Compass, GitFork, CircleDot, Cpu, Download, Globe, LayoutGrid, Network, Redo2, Rocket, RotateCcw, Route, Server,
-  LibraryBig, Palette, Shield, Sparkles, Tags, TriangleAlert, Undo2, Upload, Waypoints,
+  LibraryBig, Palette, Shield, Sparkles, Tags, TriangleAlert, Undo2, Upload, Tag, Waypoints,
 } from 'lucide-react'
 import { autoLayout, invalidLinks, linkEnds, needsLayout, newDevice, nicName, removeDevices, renameDevice, splitEnd } from './topology'
 
@@ -152,6 +152,9 @@ export default function App() {
       }
     })()
   }, [onError])
+
+  const [version, setVersion] = useState<{ version: string; unreleased: boolean } | null>(null)
+  useEffect(() => { api.version().then(setVersion).catch(() => { /* the connection card reports it */ }) }, [])
 
   // live status polling
   useEffect(() => {
@@ -344,6 +347,11 @@ export default function App() {
             </div>
           </div>
           <ThemeSwitcher pref={theme.pref} onChange={theme.setPref} />
+          {version && (
+            <a className="nav-link version-link" href="#/docs/changelog" title="See what changed in each version">
+              <Tag size={15} /> v{version.version}{version.unreleased && '+'} <span>What's new</span>
+            </a>
+          )}
           {!IS_DEMO && <a className="nav-link" href="/docs" target="_blank" rel="noreferrer" title="Interactive OpenAPI docs of the control API"><Braces size={15} /> OpenAPI</a>}
         </div>
       </aside>
@@ -506,8 +514,7 @@ export default function App() {
         <GeneratorDialog
           catalog={catalog}
           onClose={() => setShowGen(false)}
-          onGenerate={async (p) => {
-            const spec = await api.generate({ ...p })
+          onGenerate={(spec) => {
             setDraft(autoLayout(spec))
             setSelection(null)
             refit()

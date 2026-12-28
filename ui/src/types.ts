@@ -42,6 +42,7 @@ export interface DeviceSpec {
   cpu_cores?: number
   memory_gib?: number
   nic_profile?: string
+  nvlink_domain?: string
   backend?: boolean
   nics?: (string | NicSpec)[]
   auth?: { username?: string; password?: string; enabled?: boolean }
@@ -98,6 +99,9 @@ export interface GpuModelInfo {
   cpu_model: string
   cpu_sockets: number
   cpu_cores: number
+  nvlink: { version: number; links: number; link_gbs: number } | null
+  rails: number // usual number of backend NICs
+  nvl_rack?: boolean // compute tray of an NVL72 rack
 }
 
 export interface IfStatus {
@@ -268,11 +272,12 @@ export interface TraceResult {
   path?: { from: string; to: string; kind: string; hops: PathHop[] }[]
   nat?: NatSession[]
   delivered?: { to: string; src: string; dst: string; port: number | null }
+  nvlink?: { version: number; links_per_gpu: number; gbytes_per_s_per_link: number; domain: string | null; nodes: string[] }
   roce?: { lossless: boolean; ecn: boolean; dscp: number; priority: number; checks: RoceCheck[] }
 }
 
 export interface MatrixResult {
-  endpoints: { id: string; ip: string }[]
+  endpoints: { id: string; ip: string; nvlink_domain?: string | null }[]
   matrix: Record<string, Record<string, boolean>>
   lossless?: Record<string, Record<string, boolean>>
 }
@@ -300,4 +305,15 @@ export interface Example {
 export interface DocsToc {
   available: boolean
   sections: { title: string; pages: { slug: string; title: string }[] }[]
+}
+
+export type Interconnect = 'none' | 'roce' | 'nvlink' | 'nvlink+roce'
+
+export interface NodeGroup {
+  count: number
+  gpu_model: string
+  gpus: number
+  interconnect: Interconnect
+  rails: number | null // backend NICs per node, with RoCE only
+  storage_nics: number
 }

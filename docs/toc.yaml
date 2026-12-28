@@ -26,4 +26,4 @@ sections:
   - title: Building on fabric-sim
     pages: [control-api, gpuaas-guide, testing]
   - title: Reference
-    pages: [troubleshooting, limitations, development]
+    pages: [changelog, troubleshooting, limitations, development]

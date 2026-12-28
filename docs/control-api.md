@@ -19,6 +19,7 @@ No authentication is required.
 | `PUT /sim/topology/spec?preserve_state=true` | hot-apply a new spec (JSON body); returns `{"status", "generation", "devices", "links"}` |
 | `POST /sim/topology/validate` | check a spec without applying it: `{"valid": true, "devices": 9, "links": 8}` or `{"valid": false, "error": "..."}` |
 | `GET /sim/catalog` | SKUs, models, versions, GPU catalog and NIC presets per device type |
+| `GET /sim/version` | `{"version": "0.10.0", "unreleased": false}`; `unreleased` is true on a build with changes that are in no release yet (see the [changelog](changelog.md)) |
 | `POST /sim/generate` | build a leaf/spine spec from parameters (see [Pod generator](generator.md)); does not apply it |
 | `GET /sim/examples` | example topologies: `id`, `title`, `description`, device counts |
 | `GET /sim/examples/{id}` | one example with its `spec` |
@@ -67,7 +68,8 @@ down`, `config interface shutdown`).
 
 - **Source:** a device, `device:nic`, or an IP address.
 - **Destination:** an IP address, or a device.
-- **Protocol:** `icmp` (default), `tcp`, `udp` or `roce`; `port` applies to TCP/UDP.
+- **Protocol:** `icmp` (default), `tcp`, `udp`, `roce` or `nvlink` (between GPU nodes, by name); `port`
+  applies to TCP/UDP.
 
 It returns the trace described in
 [How the fabric engine works](fabric-engine.md#a-trace): `reachable`, `reason`, `forward`,
@@ -77,7 +79,7 @@ It returns the trace described in
 
 | Parameter | |
 |---|---|
-| `protocol` | `icmp` (default), `tcp`, `udp`, `roce` |
+| `protocol` | `icmp` (default), `tcp`, `udp`, `roce`, `nvlink` |
 | `port` | for TCP/UDP |
 | `devices` | comma-separated device names to restrict the endpoints |
 
@@ -86,7 +88,8 @@ It returns the trace described in
  "matrix": {"gpu01:eth0": {"gpu02:eth0": false}, "gpu02:eth0": {"gpu01:eth0": false}}}
 ```
 
-With `protocol=roce` there is also `"lossless": {src: {dst: bool}}`.
+With `protocol=roce` there is also `"lossless": {src: {dst: bool}}`. With `protocol=nvlink` the endpoints are the GPU
+nodes, with their `nvlink_domain` and an empty `ip`.
 
 ### `GET /sim/l3-interfaces`
 

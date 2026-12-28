@@ -72,7 +72,7 @@ export function DeviceNode({ data, selected }: NodeProps<DeviceNodeType>) {
   const { spec, status, ports } = data
   const st = statusOf(data)
   const up = status ? status.interfaces.filter((i) => i.oper_up).length : 0
-  const role = spec.type === 'sonic' ? (spec.backend ? 'rail' : ROLE[spec.role ?? 'LeafRouter'] ?? 'switch')
+  const role = spec.type === 'sonic' ? (spec.backend ? (spec.role === 'SpineRouter' ? 'backend spine' : /^rail/.test(spec.name) ? 'rail' : 'backend') : ROLE[spec.role ?? 'LeafRouter'] ?? 'switch')
     : spec.type === 'srx' ? 'firewall' : spec.type === 'gpu_node' ? `${spec.gpus ?? 8} GPU` : 'host'
   const pct = data.linkCount ? Math.round((up / data.linkCount) * 100) : 0
   const width = NODE_WIDTH[spec.type] ?? CARD_W
@@ -115,7 +115,8 @@ export function DeviceNode({ data, selected }: NodeProps<DeviceNodeType>) {
           <div className="dnode-sub">{deviceSubtitle(spec)}</div>
           <div className="dnode-chips">
             <span className="chip-s">{role}</span>
-            {spec.port ? <span className="chip-s mono">:{spec.port}</span> : null}
+            {spec.nvlink_domain && <span className="chip-s chip-nvl" title={`NVLink domain ${spec.nvlink_domain}`}>{spec.nvlink_domain}</span>}
+            {spec.port && !spec.nvlink_domain ? <span className="chip-s mono">:{spec.port}</span> : null}
             {data.linkCount > 0 && spec.type !== 'gpu_node' &&
               <span className="chip-s">{status ? `${up}/${data.linkCount}` : data.linkCount} links</span>}
           </div>

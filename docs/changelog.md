@@ -1,9 +1,28 @@
-# Releases
+# Changelog
 
-Newest first. Adding a new `## vX.Y.Z` entry at the top and merging it to `main` publishes that
-release automatically (`.github/workflows/release.yml`): CI runs, the container image is pushed
-as `ghcr.io/ams0/fabric-sim:X.Y.Z` and `:X.Y`, and the tag and GitHub Release are created with
-the entry below as the notes. Bump `version` in `pyproject.toml` to match first.
+What changed in each version, newest first. The UI shows the running version at the bottom of the sidebar, and
+`fabric-sim --version` and `GET /sim/version` report it too. *Unreleased* is what `main`, the `latest` container
+image and the [online demo](https://ams0.github.io/fabric-sim/demo/) have on top of the last version.
+
+## Unreleased
+
+- **Mixed GPU pods**: *Generate* now takes groups of nodes, each with its own GPU model, GPUs per node, storage
+  NICs and interconnect: none, RoCE, NVLink or NVLink + RoCE. See [Pod generator](generator.md#node-groups).
+- **Backend network designs**: one switch, one switch per rail, or rails with spines, addressed and configured for
+  lossless RoCE from day 0. See [Backend designs](generator.md#backend-designs).
+- **NVLink**: GB200 and GB300 nodes can share an NVL72 rack (`nvlink_domain`). The Reachability page has an
+  NVLink view, and nodes answer `nvidia-smi nvlink -s` and `nvidia-smi topo -m`. See
+  [NVLink](gpu-nodes.md#nvlink). The GPU catalog gains the L40.
+- **This changelog**, and the running version, in the UI.
+- **Online demo**: the simulator [in your browser](https://ams0.github.io/fabric-sim/demo/), nothing to install.
+- **The Fabric Handbook**: [22 chapters](book-index.md) that explain every feature, with labs. The documentation is
+  also at <https://ams0.github.io/fabric-sim/>.
+- **SONiC**: [writable OpenConfig](openconfig.md) for interfaces, VRFs, BGP and ACLs;
+  [routing policy](routing.md#routing-policy); [route leaking between VRFs](routing.md#route-leaking-between-vrfs);
+  [EVPN multihoming](lag-mclag.md#evpn-multihoming); attached hosts; and the management interface.
+- **Fixed**: firewalls passed replies to sessions they didn't hold; a PortChannel that was shut or below
+  `min_links` still forwarded; a second SRX NAT pool replaced the first, and reordered SRX policies were not
+  committed.
 
 ## v0.10.0 - 2026-12-16
 
@@ -11,7 +30,7 @@ the entry below as the notes. Bump `version` in `pyproject.toml` to match first.
   (`Ethernet0` top left, `Ethernet4` below it, uplinks at the right end); firewalls show their
   ports in one row. Free ports are hollow, cabled ports filled. Hover a port for the far end, click
   it to select its cable. Cables leave from the port they are plugged into. See
-  [Web UI](docs/ui.md#ports-and-nic-roles).
+  [Web UI](ui.md#ports-and-nic-roles).
 - **NIC roles at a glance**: GPU nodes show one square per NIC in its role colour (frontend,
   backend, storage, management) and per-role counts (`FE 1/1 · BE 8/8 · ST 0/2`; live, the NICs that
   are up). Cables take the colour of the GPU NIC they connect; switch, firewall and host links are
@@ -27,7 +46,7 @@ the entry below as the notes. Bump `version` in `pyproject.toml` to match first.
   iDRAC9 Redfish layout (`Systems/System.Embedded.1`, `Managers/iDRAC.Embedded.1`,
   `VirtualMedia/CD`), Dell OEM data with a service tag, the factory login `root` / `calvin`, iDRAC
   firmware versions, BIOS attributes, and BIOS changes applied through iDRAC-style configuration
-  jobs at the next power-on or restart. See [GPU nodes](docs/gpu-nodes.md#redfish-bmc).
+  jobs at the next power-on or restart. See [GPU nodes](gpu-nodes.md#redfish-bmc).
   - Both types now have a system event log (power, boot override, virtual media, logins, jobs),
     session logout and `Manager.Reset`.
 - **BMC web console**: every GPU node serves one at `/` on its port and under
@@ -46,7 +65,7 @@ the entry below as the notes. Bump `version` in `pyproject.toml` to match first.
   simulator, plays a short example session and shows what the loaded topology contains. *Take the
   tour* walks through the UI in 11 steps, each highlighting one part of the screen (pages, canvas,
   templates, adding devices, inspector, *Apply*, Devices, Reachability, Routing, Docs). Arrow keys
-  move, Esc ends it, and *Tour* in the header replays it. See [Web UI](docs/ui.md#first-visit-and-the-tour).
+  move, Esc ends it, and *Tour* in the header replays it. See [Web UI](ui.md#first-visit-and-the-tour).
 - **SRX logical systems and tenant systems**: `logical-systems <name>` and `tenants <name>` are
   separate firewalls inside one SRX, each with its own zones, policies, address books,
   applications, routing instances, static routes and NAT, bound to a `system security-profile`.
@@ -56,7 +75,7 @@ the entry below as the notes. Bump `version` in `pyproject.toml` to match first.
     security-profile binding and maximums, and the tenant-system routing-instance rules.
   - Interface, zone, policy, route and NAT RPCs take `logical-system=<name|all>` or
     `tenant=<name|all>`, also over NETCONF. The Junos CLI has `show ... logical-system|tenant`
-    and `set cli logical-system|tenant <name>`. See [SRX](docs/srx.md#logical-systems-and-tenant-systems).
+    and `set cli logical-system|tenant <name>`. See [SRX](srx.md#logical-systems-and-tenant-systems).
 - **Forgejo image build**: the Forgejo Actions workflow installs a docker client when the job
   image has none, builds with host networking (BuildKit `RUN` steps could not resolve names on
   hosts with IPv6 nameservers but no IPv6), and its UI, examples and docs smoke checks now

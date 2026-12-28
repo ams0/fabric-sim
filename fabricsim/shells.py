@@ -881,7 +881,7 @@ class LinuxShell(Shell):
 
     HELP = """Supported commands (simulated):
   hostname | whoami | uname -a | uptime | cat /etc/os-release | lscpu | free -g | nproc
-  nvidia-smi [-L] | rocm-smi | lldpctl | ibv_devices
+  nvidia-smi [-L | topo -m | nvlink -s] | rocm-smi | lldpctl | ibv_devices
   ip [-br] addr|link [show [dev X]] | ip route
   ip addr add <cidr> dev <nic[.vlan]> | ip addr del <cidr> dev <nic> | ip addr flush dev <nic>
   ip route add default via <gw> [dev <nic>] | ip route del default
@@ -1027,6 +1027,10 @@ class LinuxShell(Shell):
                     else "nvidia-smi: command not found"), 127 if not isinstance(ep, GpuNode) else 9
         if "-L" in a:
             return "\n".join(f"GPU {g['index']}: {g['name']} (UUID: {g['uuid']})" for g in ep.gpus), 0
+        if a[:1] == ["nvlink"]:
+            return self._nvidia_smi_nvlink(), 0
+        if a[:1] == ["topo"]:
+            return self._nvidia_smi_topo(), 0
         info = ep.agent_info()
         W = "+-----------------------------------------+------------------------+----------------------+"
         lines = ["+-----------------------------------------------------------------------------------------+",
@@ -1052,6 +1056,45 @@ class LinuxShell(Shell):
                   "|  No running processes found                                                             |",
                   "+-----------------------------------------------------------------------------------------+"]
         return "\n".join(lines), 0
+
+    def _nvidia_smi_nvlink(self) -> str:
+        nv = self.dev.gpu_info.get("nvlink")
+        out = []
+        for g in self.dev.gpus:
+            out.append(f"GPU {g['index']}: {g['name']} (UUID: {g['uuid']})")
+            out += ([f"\t Link {i}: {nv['link_gbs']} GB/s" for i in range(nv["links"])] if nv else
+                    ["NVML: Unable to retrieve NVLink information as all links are inActive"])
+        return "\n".join(out)
+
+    def _nvidia_smi_topo(self) -> str:
+        """`nvidia-smi topo -m`: how the GPUs and RDMA NICs of this server connect to each other."""
+        ep: GpuNode = self.dev
+        nv = ep.gpu_info.get("nvlink")
+        nics = [n["name"] for n in ep.nics.values() if n.get("role") in ("backend", "storage")]
+        gpus, sockets = len(ep.gpus), max(1, ep.cpu_sockets)
+
+        def place(kind: str, i: int) -> tuple[int, int]:  # (socket, PCIe switch); NIC i sits next to GPU i
+            return min(i * sockets // gpus, sockets - 1), i
+
+        items = [("GPU", i) for i in range(gpus)] + [("NIC", i) for i in range(len(nics))]
+        rows = []
+        for a in items:
+            row = [f"{a[0]}{a[1]}"]
+            for b in items:
+                (sa, pa), (sb, pb) = place(*a), place(*b)
+                row.append(" X " if a == b else f"NV{nv['links']}" if nv and a[0] == b[0] == "GPU"
+                           else "PIX" if pa == pb else "NODE" if sa == sb else "SYS")
+            rows.append(row)
+        head = [""] + [r[0] for r in rows]
+        out = ["\t".join(r) for r in [head, *rows]]
+        out += ["", "Legend:", "", "  X    = Self",
+                "  SYS  = Connection traversing PCIe as well as the SMP interconnect between NUMA nodes",
+                "  NODE = Connection traversing PCIe as well as the interconnect between PCIe Host Bridges within a NUMA node",
+                "  PIX  = Connection traversing at most a single PCIe bridge",
+                "  NV#  = Connection traversing a bonded set of # NVLinks"]
+        if nics:
+            out += ["", "NIC Legend:", ""] + [f"  NIC{i}: {n}" for i, n in enumerate(nics)]
+        return "\n".join(out)
 
     def _rocm_smi(self) -> tuple[str, int]:
         ep = self.dev

@@ -23,6 +23,7 @@ be overridden per node (`gpus`, `gpu_memory_mib`, `model`, `cpu_model`, `cpu_soc
 | `B300` | NVIDIA B300 SXM6 | 274658 | 8 | 1100 | HGX B300 |
 | `GB200` | NVIDIA GB200 | 189471 | 4 | 1200 | GB200 NVL72 compute tray |
 | `GB300` | NVIDIA GB300 | 274658 | 4 | 1400 | GB300 NVL72 compute tray |
+| `L40` | NVIDIA L40 | 46068 | 4 | 300 | PowerEdge R760xa |
 | `L40S` | NVIDIA L40S | 46068 | 8 | 350 | PowerEdge R760xa |
 | `RTX-PRO-6000` | NVIDIA RTX PRO 6000 Blackwell Server Edition | 97887 | 8 | 600 | SYS-522GA-NRT |
 | `MI300X` | AMD Instinct MI300X | 196592 | 8 | 750 | PowerEdge XE9680 |
@@ -32,6 +33,31 @@ be overridden per node (`gpus`, `gpu_memory_mib`, `model`, `cpu_model`, `cpu_soc
 The GPUs show up in Redfish (`Processors`, `ProcessorType: GPU`), in `/agent/v1/gpus`, and in
 `nvidia-smi` (or `rocm-smi` for AMD) in the shell, with the names and memory those tools would
 report.
+
+## NVLink
+
+NVLink connects GPUs directly, without the network. fabric-sim knows it at two scales:
+
+| | Models | |
+|---|---|---|
+| **Inside a server** | A100, H100, H200, B200, B300, GB200, GB300 | always there |
+| **Across servers** | GB200, GB300 | nodes with the same `nvlink_domain`: one NVL72 rack |
+| none | L40, L40S, RTX PRO 6000, AMD | |
+
+```yaml
+- {name: gpu01, type: gpu_node, gpu_model: GB200, nvlink_domain: rack1}
+- {name: gpu02, type: gpu_node, gpu_model: GB200, nvlink_domain: rack1}
+```
+
+A domain holds up to 18 nodes and 72 GPUs of one model. Set it in the topology, in the inspector (*NVLink domain*),
+or let the [generator](generator.md#node-groups) build the racks. It needs no cables or addresses.
+
+- **Who can reach whom:** `protocol: nvlink` in a [trace or matrix](control-api.md#reachability), or *NVLink* on the
+  Reachability page. A "no" has a reason: another domain, a model without NVLink, a node that is off.
+- **On the node:** `nvidia-smi nvlink -s` (links and speed per GPU) and `nvidia-smi topo -m` (GPUs and RDMA NICs).
+- **In the agent:** `nvlink` in `GET /agent/v1/info` has the version, links, domain and the nodes in it.
+
+To connect racks, or GPUs without a shared domain, use backend NICs and [RoCE](roce.md).
 
 ## NICs
 

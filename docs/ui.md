@@ -5,7 +5,8 @@ through the [control API](control-api.md), so anything you do in it can be scrip
 
 The layout:
 - **Sidebar:** the pages (Topology, Devices, Routing, Reachability, Docs), the simulator's
-  connection state, and the theme switcher.
+  connection state, the theme switcher, and the running version. Click the version for the
+  [changelog](changelog.md); a `+` means the build has changes that are in no release yet.
 - **Header:** the topology name, *Tour*, sync state ("In sync" or "Unapplied changes"), the
   *Keep device config* switch, *Revert* and *Apply*.
 
@@ -38,7 +39,7 @@ The floating toolbar contains:
 
 | Button | |
 |---|---|
-| **Generate** | build a leaf/spine pod from counts and SKUs (see [Pod generator](generator.md)) |
+| **Generate** | build a pod: groups of GPU nodes, a backend network and a leaf/spine frontend (see [Pod generator](generator.md)) |
 | **Examples** | load one of the [example topologies](examples.md), with its diagram and notes |
 | switch / firewall / GPU node / host | add a device of that type |
 | auto-layout, undo, redo | Ctrl+Z / Ctrl+Shift+Z work too |
@@ -63,7 +64,7 @@ With a device selected, the inspector has three tabs.
   - **SONiC:** role, hardware SKU (sets the port count and speed), SONiC version, ASN and
     loopback.
   - **SRX:** model (sets the interface list) and Junos version.
-  - **GPU nodes:** GPU model and count, server, CPU and memory, the NICs (name, role, model,
+  - **GPU nodes:** GPU model and count, NVLink domain (GB200 and GB300), server, CPU and memory, the NICs (name, role, model,
     speed, MTU), OS image and BMC firmware.
   - **Connect:** a copy-ready `ssh` command for the device. It shows the simulator host, because
     the management IP is simulated and not reachable.
@@ -164,7 +165,8 @@ An all-pairs matrix between every endpoint (GPU node NICs and bonds, hosts), com
 running configuration in both directions.
 
 - **Protocol:** ICMP, TCP or UDP (with an optional port), or **RoCEv2**. In RoCE mode, ✓ means
-  reachable and lossless end to end, and ! means reachable but lossy.
+  reachable and lossless end to end, and ! means reachable but lossy. **NVLink** shows which GPU nodes share
+  an NVL72 rack.
 - **Filter:** type part of an endpoint name, for example `rdma` to see only backend NICs.
 - **Trace:** click a cell, or type a source and destination (device, `device:nic` or an IP), to
   see the trace:

@@ -1,6 +1,8 @@
 """The documentation in docs/: served by the API, listed in the TOC, and free of broken links."""
 
 import re
+import subprocess
+import sys
 
 import pytest
 import yaml
@@ -55,3 +57,16 @@ def test_docs_api(ctl):
     assert page["title"] == "BGP, EVPN and ECMP" and page["markdown"].startswith("# BGP")
     assert ctl.get("/sim/docs/nope").status_code == 404
     assert ctl.get("/sim/docs/..%2FREADME").status_code == 404
+
+
+def test_changelog_and_version(ctl):
+    from fabricsim import __version__
+
+    log = (DOCS / "changelog.md").read_text()
+    released = re.findall(r"^## v(\S+)", log, re.MULTILINE)
+    assert released[0] == __version__
+    assert ctl.get("/sim/version").json() == {"version": __version__, "unreleased": "\n## Unreleased" in log}
+    # the release workflow must never take the Unreleased section for a release
+    script = ROOT / ".github" / "scripts" / "release_entry.py"
+    out = subprocess.run([sys.executable, script, "version", DOCS / "changelog.md"], capture_output=True, text=True)
+    assert out.stdout.strip() == f"v{__version__}"

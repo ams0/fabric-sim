@@ -142,7 +142,7 @@ The result:
 
 ## The matrix
 
-`GET /sim/reachability/matrix?protocol=icmp|tcp|udp|roce&port=N&devices=a,b` runs a trace for
+`GET /sim/reachability/matrix?protocol=icmp|tcp|udp|roce|nvlink&port=N&devices=a,b` runs a trace for
 every ordered pair of endpoints. It returns `{"endpoints": [...], "matrix": {src: {dst: bool}}}`,
 plus `lossless` for RoCE. It is the quickest way to assert tenant isolation in a test (see
 [Testing](testing.md)).

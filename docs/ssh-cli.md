@@ -104,7 +104,7 @@ On GPU nodes and hosts:
 
 ```
 hostname | whoami | uname -a | uptime | cat /etc/os-release | lscpu | free -g | nproc
-nvidia-smi [-L] | rocm-smi | lldpctl | ibv_devices
+nvidia-smi [-L | topo -m | nvlink -s] | rocm-smi | lldpctl | ibv_devices
 ip [-br] addr|link [show [dev X]] | ip route
 ip addr add <cidr> dev <nic[.vlan]> | ip addr del <cidr> dev <nic> | ip addr flush dev <nic>
 ip route add default via <gw> [dev <nic>] | ip route del default

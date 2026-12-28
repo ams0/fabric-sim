@@ -54,6 +54,12 @@ def toc() -> dict[str, Any]:
     return {"available": True, "sections": sections}
 
 
+def unreleased() -> bool:
+    """Does this build contain changes that are in no release yet (an Unreleased section in the changelog)?"""
+    log = page("changelog")
+    return log is not None and "\n## Unreleased" in log["markdown"]
+
+
 def page(slug: str) -> dict[str, Any] | None:
     d = docs_dir()
     if d is None or not SLUG_RE.match(slug):

@@ -36,6 +36,7 @@ import zlib
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from . import nvlink
 from .devices.gpu import EndpointDevice
 from .devices.sonic import SonicSwitch, VLAN_RE, l3_addresses, sub_interface_vlan
 from .devices.srx import LT_IFNAME, ROOT, SrxFirewall
@@ -503,8 +504,10 @@ class Fabric:
     # ---- public API ------------------------------------------------------
     def trace(self, src: str, dst: str, protocol: str = "icmp", port: int | None = None,
               model: FabricModel | None = None) -> dict[str, Any]:
-        m = model or self.model()
         protocol = (protocol or "icmp").lower()
+        if protocol == "nvlink":
+            return nvlink.trace(self.sim, src, dst)
+        m = model or self.model()
         port = int(port) if port not in (None, "") else None
         # RoCEv2 is UDP/4791 for firewalls and ACLs, plus lossless-path checks.
         l4, l4port = ("udp", ROCE_UDP_PORT) if protocol == "roce" else (protocol, port)
@@ -564,6 +567,8 @@ class Fabric:
                 "checks": c.items}
 
     def matrix(self, devices: list[str] | None = None, protocol: str = "icmp", port: int | None = None) -> dict[str, Any]:
+        if protocol == "nvlink":
+            return nvlink.matrix(self.sim, devices)
         m = self.model()
         eps = [i for i in m.ifs if i.kind == "endpoint" and (not devices or i.device in devices)]
         out: dict[str, dict[str, bool]] = {}

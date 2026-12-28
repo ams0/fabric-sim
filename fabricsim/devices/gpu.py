@@ -382,12 +382,14 @@ class GpuNode(EndpointDevice):
         self.bmc_firmware = str(self.spec.get("bmc_firmware") or self.bmc_info["firmware"][0])
         model = str(self.spec.get("gpu_model", "H100"))
         info = GPU_CATALOG.get(model, {"name": model, "vendor": "NVIDIA", "arch": "custom", "memory_mib": 81920,
-                                       "tdp_w": 700, "per_node": 8, "cpu": ("Intel(R) Xeon(R) Platinum 8480+", 2, 56)})
+                                       "tdp_w": 700, "per_node": 8, "cpu": ("Intel(R) Xeon(R) Platinum 8480+", 2, 56),
+                                       "nvlink": None})
         count = int(self.spec.get("gpus", info["per_node"]))
         if not 0 <= count <= 72:
             raise ConfigError(f"{self.name}: gpus must be between 0 and 72")
         self.gpu_model = model
         self.gpu_info = info
+        self.nvlink_domain = str(self.spec["nvlink_domain"]) if self.spec.get("nvlink_domain") else None
         mem = int(self.spec.get("gpu_memory_mib", info["memory_mib"]))
         self.gpus = [{
             "index": i,
@@ -452,13 +454,23 @@ class GpuNode(EndpointDevice):
     def is_operational(self) -> bool:
         return self.power_state == "On" and self.os_state() == "installed"
 
+    def nvlink_info(self) -> dict[str, Any] | None:
+        """NVLink of each GPU, and the domain (NVL72 rack) it spans; None if the GPUs have none."""
+        nv = self.gpu_info.get("nvlink")
+        if not nv or not self.gpus:
+            return None
+        return {"version": nv["version"], "links_per_gpu": nv["links"], "gbytes_per_s_per_link": nv["link_gbs"],
+                "domain": self.nvlink_domain,
+                "nodes": [d.name for d in self.sim.devices.values() if self.nvlink_domain is not None
+                          and getattr(d, "nvlink_domain", None) == self.nvlink_domain] or [self.name]}
+
     def agent_info(self) -> dict[str, Any]:
         return {"hostname": self.name, "os": self.os["image"], "gpus": len(self.gpus),
                 "gpu_model": self.gpu_model, "gpu_name": self.gpu_info["name"],
                 **({"driver_version": "6.10.5", "rocm_version": "6.3.1"} if self.gpu_info["vendor"] == "AMD"
                    else {"driver_version": "570.124.06", "cuda_version": "12.8"}),
                 "cpu_model": self.cpu_model, "cpu_sockets": self.cpu_sockets, "cpu_cores": self.cpu_cores,
-                "memory_gib": self.memory_gib}
+                "memory_gib": self.memory_gib, "nvlink": self.nvlink_info()}
 
     # ---- event log -------------------------------------------------------
     def log(self, message: str, severity: str = "OK") -> None:
@@ -926,5 +938,5 @@ class GpuNode(EndpointDevice):
                  gpus=len(self.gpus), gpu_model=self.gpu_model, gpu_name=self.gpu_info["name"],
                  gpu_memory_mib=self.gpus[0]["memory_total_mib"] if self.gpus else 0,
                  cpu_model=self.cpu_model, cpu_sockets=self.cpu_sockets, cpu_cores=self.cpu_cores,
-                 memory_gib=self.memory_gib, nics=list(self.nics.values()))
+                 memory_gib=self.memory_gib, nvlink=self.nvlink_info(), nics=list(self.nics.values()))
         return s

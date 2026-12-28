@@ -18,9 +18,11 @@ from pathlib import Path
 import uvicorn
 import yaml
 
+from . import __version__
 from .app import build_control_app
 from .examples import example_path, list_examples
-from .generator import generate
+from .backend import DESIGNS
+from .generator import GROUP_FIELDS, generate
 from .runtime import Runtime
 from .simulator import Simulator
 
@@ -47,8 +49,16 @@ async def _serve(sim: Simulator, host: str, port: int, device_ports: bool, log_l
         await rt.stop_servers()
 
 
+def _node_group(text: str) -> dict[str, str]:
+    pairs = [part.partition("=") for part in text.split(",")]
+    if any(key not in GROUP_FIELDS or not value for key, _, value in pairs):
+        raise argparse.ArgumentTypeError(f"expected KEY=VALUE,... with keys {', '.join(GROUP_FIELDS)}; got {text!r}")
+    return {key: value for key, _, value in pairs}
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="fabric-sim")
+    p.add_argument("--version", action="version", version=f"fabric-sim {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve", help="run the simulator")
     s.add_argument("topology", nargs="?", default="default",
@@ -79,8 +89,13 @@ def main(argv: list[str] | None = None) -> None:
     g.add_argument("--roce-qos", action="store_true", help="pre-load lossless RoCE QoS on rail switches + NICs")
     g.add_argument("--dual-homed", action="store_true", help="MCLAG leaf pairs with bonded dual-homed nodes")
     g.add_argument("--bgp-evpn", action="store_true", help="eBGP unnumbered underlay + EVPN overlay on the leaves")
+    g.add_argument("--node-group", action="append", type=_node_group, metavar="KEY=VALUE,...",
+                   help="a group of equal nodes, e.g. count=4,gpu_model=B300,interconnect=roce (repeat for a mixed "
+                        "pod; keys: " + ", ".join(GROUP_FIELDS) + ")")
+    g.add_argument("--backend", choices=DESIGNS, help="network for the RoCE NICs, configured and lossless")
+    g.add_argument("--backend-spines", type=int, default=2, help="for --backend rails-spines")
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0].startswith("-") and argv[0] not in ("-h", "--help"):
+    if argv and argv[0].startswith("-") and argv[0] not in ("-h", "--help", "--version"):
         argv.insert(0, "serve")  # `fabric-sim --host 0.0.0.0` (e.g. docker run IMAGE --host ...) means serve
     args = p.parse_args(argv)
 
@@ -90,7 +105,8 @@ def main(argv: list[str] | None = None) -> None:
                         spine_hwsku=args.spine_hwsku, sonic_version=args.sonic_version, gpu_model=args.gpu_model,
                         gpus_per_node=args.gpus_per_node, bmc=args.bmc, nic_profile_name=args.nic_profile,
                         backend_fabric=args.backend_fabric, roce_qos=args.roce_qos, dual_homed=args.dual_homed,
-                        bgp_evpn=args.bgp_evpn)
+                        bgp_evpn=args.bgp_evpn, node_groups=args.node_group, backend=args.backend,
+                        backend_spines=args.backend_spines)
         Simulator(spec)  # validate
         yaml.safe_dump(spec, sys.stdout, sort_keys=False, default_flow_style=None)
         return

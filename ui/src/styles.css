@@ -291,6 +291,7 @@ select option { background: var(--surface); color: var(--text); }
 @keyframes pulse { 0% { transform: scale(.6); opacity: .7 } 100% { transform: scale(1.6); opacity: 0 } }
 .nav-link { display: flex; align-items: center; gap: 8px; color: var(--nav-muted); text-decoration: none; font-size: 12px; padding: 4px 6px; }
 .nav-link:hover { color: var(--nav-strong); }
+.version-link span { margin-left: auto; text-decoration: underline; text-underline-offset: 2px; }
 
 /* theme switcher */
 .theme-switch { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 3px; border-radius: var(--r);
@@ -657,7 +658,7 @@ kbd { border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 
 .checks .ok .sev { color: var(--accent-text); }
 
 /* ---------- modal / dialogs ---------- */
-.modal-backdrop { position: fixed; inset: 0; background: var(--scrim); backdrop-filter: blur(3px); display: grid; place-items: center;
+.modal-backdrop { position: fixed; inset: 0; background: var(--scrim); backdrop-filter: blur(3px); display: grid; grid-template-columns: minmax(0, 1fr); place-items: center;
   z-index: 50; padding: 16px; animation: fade .15s ease-out; }
 .modal { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); width: min(680px, 100%); max-height: 90vh;
   display: flex; flex-direction: column; box-shadow: var(--shadow-lg); animation: rise .2s var(--ease); }
@@ -669,6 +670,17 @@ kbd { border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 
 .gen-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 12px; margin-top: 12px; }
 .gen-grid .span2 { grid-column: span 2; }
 .gen-grid .check { white-space: normal; align-items: flex-start; line-height: 1.35; margin: 4px 0 12px; }
+.gen-foot { position: sticky; bottom: -20px; margin: 0 -20px -20px; padding: 4px 20px 16px; background: var(--surface); border-top: 1px solid var(--border); }
+.gen-h { margin: 18px 0 6px; font-size: 14px; }
+.gen-h + .muted { margin: 0 0 8px; }
+.gen-groups { width: 100%; border-collapse: collapse; }
+.gen-groups th { text-align: left; font-size: 12px; font-weight: 500; color: var(--muted); padding: 0 6px 4px 0; }
+.gen-groups td { padding: 0 6px 6px 0; }
+.gen-groups th:nth-child(2) { width: 19%; }
+.gen-groups th:nth-child(4) { width: 21%; }
+.gen-groups input { width: 100%; min-width: 58px; }
+.gen-groups select { width: 100%; }
+.chip-s.chip-nvl { background: var(--accent-soft); color: var(--accent-soft-text); }
 .gen-summary { background: var(--accent-soft); padding: 12px 14px; border-radius: var(--r); margin: 8px 0 10px; }
 .config { background: var(--code-bg); color: var(--code-text); padding: 14px; border-radius: var(--r); overflow: auto; max-height: 62vh;
   font-size: 12px; margin: 0 0 12px; font-family: var(--mono); }
@@ -861,6 +873,8 @@ kbd { border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 
   .nav-brand > div, .nav-item span, .conn-card > div, .nav-link, .theme-switch { display: none; }
   .nav-item { justify-content: center; }
   .conn-card { justify-content: center; }
+  .nav-link.version-link { display: flex; justify-content: center; padding: 4px 0; }
+  .version-link svg, .version-link span { display: none; }
   .icon-btn.theme-cycle { display: inline-grid; align-self: center; color: var(--nav-muted); }
   .icon-btn.theme-cycle:hover:not(:disabled) { background: var(--nav-hover); color: var(--nav-strong); }
 }
@@ -881,6 +895,8 @@ kbd { border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 
   .workspace, .reach-body { flex-direction: column; }
   .side, .trace-panel { width: 100%; border-left: 0; border-top: 1px solid var(--border); max-height: 45vh; }
   .gen-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .gen-groups-wrap { overflow-x: auto; }
+  .gen-groups { min-width: 620px; }
   .stats { flex-wrap: wrap; }
   .page, .reach-head { padding-left: 16px; padding-right: 16px; }
   .reach-bar, .reach-body { margin-left: 16px; margin-right: 16px; padding-left: 0; padding-right: 0; }

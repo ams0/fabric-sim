@@ -181,8 +181,9 @@ export function autoLayout(spec: TopologySpec): TopologySpec {
     peers.set(b, [...(peers.get(b) ?? []), a])
   }
   const byName = new Map(spec.devices.map((d) => [d.name, d]))
-  const isSpine = (d: DeviceSpec) => d.type === 'sonic' && (d.role === 'SpineRouter' || /spine/i.test(d.name))
-  const isRail = (d: DeviceSpec) => d.type === 'sonic' && (d.backend === true || /^rail/i.test(d.name))
+  const isBackendSpine = (d: DeviceSpec) => d.type === 'sonic' && d.backend === true && d.role === 'SpineRouter'
+  const isSpine = (d: DeviceSpec) => d.type === 'sonic' && !d.backend && (d.role === 'SpineRouter' || /spine/i.test(d.name))
+  const isRail = (d: DeviceSpec) => d.type === 'sonic' && !isBackendSpine(d) && (d.backend === true || /^rail/i.test(d.name))
   const spines = spec.devices.filter(isSpine)
   const leaves = spec.devices.filter((d) => d.type === 'sonic' && !isSpine(d) && !isRail(d))
   const rails = spec.devices.filter(isRail)
@@ -223,8 +224,14 @@ export function autoLayout(spec: TopologySpec): TopologySpec {
   const maxServerY = Math.max(400, ...[...pos.values()].map((p) => p.y))
   const railGap = rails.length > 1 ? Math.max(NODE_W + 20, (x - 40) / rails.length) : 0
   rails.forEach((r, i) => pos.set(r.name, { x: i * railGap, y: maxServerY + 200 }))
+  // and their spines below them, centred
+  const backendSpines = spec.devices.filter(isBackendSpine)
+  const railW = (rails.length - 1) * railGap
+  backendSpines.forEach((s, i) => pos.set(s.name, {
+    x: railW / 2 + (i - (backendSpines.length - 1) / 2) * 320, y: maxServerY + 400,
+  }))
   let ox = 0
-  const restY = maxServerY + (rails.length ? 380 : 220)
+  const restY = maxServerY + (backendSpines.length ? 580 : rails.length ? 380 : 220)
   for (const d of spec.devices) {
     if (!pos.has(d.name)) {
       pos.set(d.name, { x: ox, y: restY })

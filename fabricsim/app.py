@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import __version__
 from .catalog import catalog
-from .docs import page as doc_page, toc as doc_toc
+from .docs import page as doc_page, toc as doc_toc, unreleased
 from .examples import list_examples, load_example
 from .devices.gpu import EndpointDevice, GpuNode
 from .devices.srx import SrxFirewall
@@ -72,6 +72,10 @@ def build_control_app(target: Simulator | Runtime) -> FastAPI:
         except (TopologyError, ValueError, KeyError, TypeError) as e:
             return {"valid": False, "error": str(e)}
         return {"valid": True, "devices": len(new.devices), "links": len(new.links)}
+
+    @app.get("/sim/version")
+    async def version():
+        return {"version": __version__, "unreleased": unreleased()}
 
     @app.get("/sim/docs")
     async def docs_toc():

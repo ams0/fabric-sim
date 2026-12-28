@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import type { MatrixResult, TraceResult } from '../types'
 
@@ -7,6 +7,7 @@ const PROTOCOLS: [string, string][] = [
   ['tcp', 'TCP'],
   ['udp', 'UDP'],
   ['roce', 'RoCEv2 (UDP 4791 + lossless check)'],
+  ['nvlink', 'NVLink (GPU to GPU, inside a rack)'],
 ]
 
 export function ReachabilityView({ generation, onError }: { generation: number; onError: (m: string) => void }) {
@@ -21,16 +22,21 @@ export function ReachabilityView({ generation, onError }: { generation: number; 
 
   const portNum = protocol === 'tcp' || protocol === 'udp' ? (port ? Number(port) : undefined) : undefined
 
+  // only the newest request may show its result: a slow one can finish after the protocol changed
+  const latest = useRef(0)
   const refresh = useCallback(async () => {
+    const id = ++latest.current
     setLoading(true)
     try {
-      setMatrix(await api.matrix(protocol, portNum))
+      const m = await api.matrix(protocol, portNum)
+      if (id === latest.current) setMatrix(m)
     } catch (e) {
-      onError((e as Error).message)
+      if (id === latest.current) onError((e as Error).message)
     } finally {
-      setLoading(false)
+      if (id === latest.current) setLoading(false)
     }
   }, [protocol, portNum, onError])
+  useEffect(() => { setMatrix(null); setTrace(null) }, [protocol])
 
   useEffect(() => {
     void refresh()
@@ -48,6 +54,7 @@ export function ReachabilityView({ generation, onError }: { generation: number; 
 
   const eps = (matrix?.endpoints ?? []).filter((e) => !filter || e.id.includes(filter))
   const isRoce = protocol === 'roce'
+  const target = (e: MatrixResult['endpoints'][number]) => (protocol === 'nvlink' ? e.id : e.ip.split('/')[0])
   const ids = new Set(eps.map((e) => e.id))
   let reach = 0, blocked = 0, lossless = 0
   for (const [a, row] of Object.entries(matrix?.matrix ?? {})) {
@@ -96,7 +103,9 @@ export function ReachabilityView({ generation, onError }: { generation: number; 
 
       <div className="reach-body">
         <div className="matrix-wrap">
-          {eps.length === 0 ? (
+          {!matrix ? <div className="empty">Computing…</div> : eps.length === 0 && protocol === 'nvlink' ? (
+            <div className="empty">No GPU nodes in this topology.</div>
+          ) : eps.length === 0 ? (
             <div className="empty">
               No endpoints have an IP address yet. Configure host NICs through the agent API (<code>PUT /agent/v1/nics/eth0</code>), or run{' '}
               <code>examples/tenant_isolation.py</code>.
@@ -116,18 +125,18 @@ export function ReachabilityView({ generation, onError }: { generation: number; 
                   <tr key={a.id}>
                     <th className="rowh">
                       {a.id}
-                      <span className="muted"> {a.ip}</span>
+                      <span className="muted"> {a.ip || a.nvlink_domain}</span>
                     </th>
                     {eps.map((b) => {
                       if (a.id === b.id) return <td key={b.id} className="self" />
                       const v = matrix?.matrix[a.id]?.[b.id]
                       if (v === undefined) return <td key={b.id} className="self" />
                       const lossy = isRoce && v && matrix?.lossless?.[a.id]?.[b.id] === false
-                      const sel = src === a.id && dst === b.ip.split('/')[0]
+                      const sel = src === a.id && dst === target(b)
                       return (
                         <td key={b.id} className={`${v ? (lossy ? 'lossy' : 'yes') : 'no'} ${sel ? 'sel' : ''}`}
                             title={`${a.id} → ${b.id}: ${v ? (lossy ? 'reachable, NOT lossless' : 'reachable') : 'blocked'}`}
-                            onClick={() => runTrace(a.id, b.ip.split('/')[0])}>
+                            onClick={() => runTrace(a.id, target(b))}>
                           {v ? (lossy ? '!' : '✓') : '✕'}
                         </td>
                       )
@@ -163,6 +172,12 @@ function TraceView({ trace }: { trace: TraceResult }) {
     <div className={`trace ${ok ? 'ok' : 'fail'}`}>
       <div className="trace-verdict">{verdict}</div>
       {trace.reason && <div className="trace-reason">{trace.reason}</div>}
+      {trace.nvlink && (
+        <div className="muted">
+          NVLink {trace.nvlink.version}, {trace.nvlink.links_per_gpu} × {trace.nvlink.gbytes_per_s_per_link} GB/s per GPU
+          {trace.nvlink.domain && ` · ${trace.nvlink.domain}, ${trace.nvlink.nodes.length} nodes`}
+        </div>
+      )}
       {roce && <div className="muted">DSCP {roce.dscp} → priority {roce.priority}</div>}
       <ol>
         {trace.forward.map((h, i) => (

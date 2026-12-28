@@ -133,6 +133,7 @@ What the SRX configuration supports is described in the [SRX reference](srx.md).
 | `model`, `cpu_model`, `cpu_sockets`, `cpu_cores`, `memory_gib` | per GPU model | server hardware |
 | `nics` | `[eth0]` | NIC list, see below |
 | `nic_profile` | - | a NIC preset instead of `nics` |
+| `nvlink_domain` | - | NVL72 rack the node belongs to (GB200 and GB300, up to 18 nodes); see [NVLink](gpu-nodes.md#nvlink) |
 | `bonds` | - | bonds present at boot |
 | `power` | `on` | initial power state |
 | `os` | `ubuntu-22.04` | installed OS image |

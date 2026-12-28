@@ -121,8 +121,8 @@ and from `v*` tags.
 
 ### Releasing
 
-Releases are driven by [`RELEASES.md`](RELEASES.md):
-1. Add a `## vX.Y.Z - date` entry **at the top** with the notes, and bump `version` in
+Releases are driven by [`docs/changelog.md`](docs/changelog.md):
+1. Rename its `## Unreleased` section, where changes collect, to `## vX.Y.Z - date`, and bump `version` in
    `pyproject.toml` to match.
 2. Merge to `main`.
 
@@ -132,7 +132,7 @@ Releases are driven by [`RELEASES.md`](RELEASES.md):
 * builds and smoke-tests the image, and pushes `ghcr.io/ams0/fabric-sim:X.Y.Z` and `:X.Y`
 * creates the `vX.Y.Z` tag and GitHub Release, using the entry as the release notes
 
-Editing `RELEASES.md` without adding a new version does nothing. Pre-release versions such as
+Editing `docs/changelog.md` without adding a new version does nothing. Pre-release versions such as
 `v1.0.0-rc.1` are published as pre-releases. You can also start the workflow by hand from
 Actions → Release → Run workflow.
 
@@ -159,9 +159,9 @@ system UI font (Inter where installed), so the UI needs no web fonts and works o
   * Drag between two devices to add a cable. It takes the next free interface on each side, and
     you can change the ports in the inspector.
   * Rename and delete devices, auto-layout, undo and redo, and import or export YAML.
-* **Generate pod:** builds a leaf/spine Clos from counts (spines, leaves, GPU nodes per leaf,
-  firewalls, border leaves) and SKUs. Every generated device gets an `ssh_port`, starting at 2201. Options add dual-homed nodes on MCLAG leaf pairs, a
-  rail-optimised backend fabric, and the lossless RoCE QoS template. The same generator is on the
+* **Generate pod:** builds a leaf/spine Clos from counts and SKUs, with groups of different GPU nodes (say B300 and
+  A100 on RoCE, GB200 in NVL72 racks, L40 without a backend) and a choice of backend networks. Every generated device gets an `ssh_port`, starting at 2201. Options add dual-homed nodes on MCLAG leaf pairs, a
+  BGP/EVPN control plane, and an internet host. The same generator is on the
   CLI: `fabric-sim generate --leaves 8 --gpus-per-leaf 16 --dual-homed > pod.yaml`.
 * **Apply** hot-swaps the running topology:
   * Per-device listeners start and stop as needed.

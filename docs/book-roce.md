@@ -181,10 +181,76 @@ gpu04:rdma1 -> gpu02:rdma1
 
 Only pairs of the same tenant on the same rail. Run this after every change to the backend, and before you hand servers to a tenant.
 
+## NVLink, the other GPU network
+
+Inside a server, GPUs don't use RoCE to talk to each other. They have **NVLink**, which is several times faster. In a rack-scale system such as the GB200 **NVL72**, NVLink also runs between servers: 18 of them, with 72 GPUs, form one **NVLink domain**.
+Traffic inside the domain stays on NVLink, and traffic between racks goes over the RoCE backend. A cluster often has both, next to servers that have neither.
+
+Generate such a mix, with 20 GB200 servers, two B300 servers and an L40 server, and load it:
+
+```bash
+curl -s "$S/sim/generate" -H "$J" -d '{"leaves": 2, "firewalls": 0, "leaf_hwsku": "Mellanox-SN5600-O64", "backend": "rails",
+  "node_groups": [{"name": "nvl", "count": 20, "gpu_model": "GB200", "interconnect": "nvlink+roce"},
+                  {"name": "hgx", "count": 2, "gpu_model": "B300", "interconnect": "roce"},
+                  {"name": "inf", "count": 1, "gpu_model": "L40"}]}' > pod.json
+curl -s -X PUT "$S/sim/topology/spec" -H "$J" --data-binary @pod.json | jq -c '{devices, links}'
+```
+
+```output
+{"devices":35,"links":123}
+```
+
+The first 18 GB200 servers fill one rack; the last two are in the next:
+
+```bash
+verdict nvl01 nvl18 nvlink
+verdict nvl01 nvl19 nvlink
+verdict nvl01 hgx01 nvlink
+verdict nvl01 inf01 nvlink
+```
+
+```output
+nvl01 to nvl18 => reachable
+nvl01 to nvl19 => BLOCKED: nvl01 and nvl19 are in different NVLink domains (nvl72-1, nvl72-2)
+nvl01 to hgx01 => BLOCKED: hgx01: NVLink stays inside the server (not in an NVLink domain)
+nvl01 to inf01 => BLOCKED: inf01: L40 has no NVLink
+```
+
+Where NVLink ends, RoCE takes over. The racks and the B300 servers meet on the rails, and the L40 server has no backend card:
+
+```bash
+roce nvl01:rdma0 nvl19:rdma0
+roce nvl01:rdma0 hgx01:rdma0
+verdict nvl01:rdma0 inf01
+```
+
+```output
+reachable true, lossless true, 15 checks
+reachable true, lossless true, 15 checks
+nvl01:rdma0 to inf01 => BLOCKED: inf01 has no IP address configured
+```
+
+The server itself reports its links. Each GPU of the B300 server has 18 of them, all inside the server:
+
+```bash
+curl -s "$S/devices/hgx01/agent/v1/info" | jq -c .nvlink
+curl -s "$S/devices/nvl19/agent/v1/info" | jq -c .nvlink
+```
+
+```output
+{"version":5,"links_per_gpu":18,"gbytes_per_s_per_link":50,"domain":null,"nodes":["hgx01"]}
+{"version":5,"links_per_gpu":18,"gbytes_per_s_per_link":50,"domain":"nvl72-2","nodes":["nvl19","nvl20"]}
+```
+
+`nvidia-smi topo -m` in its shell shows the same as a table, with the backend cards next to the GPUs.
+
+In the simulator, being in the same domain is enough. It doesn't model NVLink *partitions*, which is how a real NVL72 rack is divided between tenants, so don't read a "reachable" here as proof of tenant isolation.
+
 ## What to remember
 
 - Lossless is a property of the *whole path*, NICs included.
 - Mistakes show as poor performance, not as errors, so check the configuration.
+- NVLink ends at the server, or at the rack for an NVL72. Beyond that, GPUs depend on the RoCE backend.
 - After reinstalling a server, check its NIC settings again.
 
 Reference: [RoCE and lossless QoS](roce.md).

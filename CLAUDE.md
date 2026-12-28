@@ -72,6 +72,8 @@ a browser, in both light and dark themes.
   `docs/` to `main` on GitHub also publishes https://ams0.github.io/fabric-sim/.
 - **Online demo** (`/demo/` on that site): the simulator runs in the browser through `fabricsim/browser.py`, so
   the control API must import without `uvicorn`, `asyncssh`, `grpcio` or `protobuf`. See `docs/development.md`.
+- **Changelog:** add what users will notice under `## Unreleased` in `docs/changelog.md`; the UI shows it. That
+  heading never triggers a release.
 - **gNMI schema:** `gnmi/gnmi.desc` is generated from `gnmi/proto/`; the command is in
   `fabricsim/gnmi/__init__.py`.
 - **Dependencies:** only take versions published at least two weeks ago. UI versions are pinned exactly.
@@ -98,10 +100,10 @@ git push origin <branch> && git push github <branch>
 
 ## Releasing
 
-Only release when asked: **pushing a new top entry in `RELEASES.md` to `main` on GitHub publishes it.**
+Only release when asked: **pushing a new top entry in `docs/changelog.md` to `main` on GitHub publishes it.**
 
-1. In one `Release vX.Y.Z` commit, add `## vX.Y.Z - YYYY-MM-DD` with notes at the top of
-   `RELEASES.md`, and set the version in `pyproject.toml`, `fabricsim/__init__.py`,
+1. In one `Release vX.Y.Z` commit, turn `## Unreleased` at the top of `docs/changelog.md` into
+   `## vX.Y.Z - YYYY-MM-DD`, and set the version in `pyproject.toml`, `fabricsim/__init__.py`,
    `ui/package.json` and `ui/package-lock.json` (two places).
 2. Push `main` to both remotes. GitHub runs CI, pushes the image, then creates the tag and release.
    Don't create the tag yourself: the workflow skips the release if it already exists.

@@ -216,7 +216,7 @@ export function DeviceInspector(p: DeviceProps) {
           const i = g.gpu_models[m]
           // switching GPU model resets platform defaults (count, server, CPU) to the catalog values
           const server = i?.server ?? d.model
-          set({ gpu_model: m, gpus: i?.per_node ?? d.gpus,
+          set({ gpu_model: m, nvlink_domain: i?.nvl_rack ? d.nvlink_domain : undefined, gpus: i?.per_node ?? d.gpus,
                 model: bmc === 'idrac' && !String(server ?? '').startsWith('PowerEdge') ? 'PowerEdge XE9680' : server,
                 cpu_model: undefined, cpu_sockets: undefined, cpu_cores: undefined })
         }
@@ -241,6 +241,16 @@ export function DeviceInspector(p: DeviceProps) {
                 {info.name} · {info.arch} · {Math.round(info.memory_mib / 1024)} GB · {info.tdp_w} W ·{' '}
                 <b>{((d.gpus ?? info.per_node) * info.memory_mib / 1024 / 1024).toFixed(2)} TB</b> GPU memory per node
               </p>
+            )}
+            {info?.nvl_rack && (
+              <Field label="NVLink domain (NVL72 rack)" hint="Nodes with the same name share a rack: up to 18 nodes. Empty: NVLink stays inside the server.">
+                <Text value={d.nvlink_domain} placeholder="none" onChange={(v) => set({ nvlink_domain: v || undefined })} />
+              </Field>
+            )}
+            {info && !info.nvl_rack && (
+              <p className="spec-line">{info.nvlink
+                ? `NVLink ${info.nvlink.version} between the GPUs of this server. Other servers are reached through its backend NICs.`
+                : 'No NVLink. Other servers are reached through its backend NICs.'}</p>
             )}
             <h3>Server</h3>
             <Field label="Server model">

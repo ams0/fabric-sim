@@ -23,41 +23,64 @@ SRX_MODELS: dict[str, list[str]] = {
 }
 JUNOS_VERSIONS = ["22.4R3-S2", "23.2R2-S1", "23.4R1.10", "23.4R2-S3", "24.2R1.17"]
 
+# NVLink generation, links per GPU and GB/s per link (each direction), as `nvidia-smi nvlink -s` shows them.
+_NVLINK3 = {"version": 3, "links": 12, "link_gbs": 25}
+_NVLINK4 = {"version": 4, "links": 18, "link_gbs": 26.562}
+_NVLINK5 = {"version": 5, "links": 18, "link_gbs": 50}
+NVL_RACK_NODES, NVL_RACK_GPUS = 18, 72  # an NVL72 rack: one NVLink domain
+
 # Accelerator catalog. Memory is what nvidia-smi / amd-smi would report (approximate).
+# ``rails`` and ``rail_nic`` are the usual backend NICs of a node; ``nvl_rack`` marks NVL72 compute trays.
 GPU_CATALOG: dict[str, dict[str, Any]] = {
     "A100": {"name": "NVIDIA A100-SXM4-80GB", "vendor": "NVIDIA", "arch": "Ampere", "memory_mib": 81920,
-             "tdp_w": 400, "per_node": 8, "server": "DGX A100", "cpu": ("AMD EPYC 7742 64-Core Processor", 2, 64)},
+             "tdp_w": 400, "per_node": 8, "server": "DGX A100", "cpu": ("AMD EPYC 7742 64-Core Processor", 2, 64),
+             "nvlink": _NVLINK3, "rails": 8, "rail_nic": ("ConnectX-7", 200)},
     "H100": {"name": "NVIDIA H100 80GB HBM3", "vendor": "NVIDIA", "arch": "Hopper", "memory_mib": 81559,
              "tdp_w": 700, "per_node": 8, "server": "SYS-821GE-TNHR",
-             "cpu": ("Intel(R) Xeon(R) Platinum 8480+", 2, 56)},
+             "cpu": ("Intel(R) Xeon(R) Platinum 8480+", 2, 56),
+             "nvlink": _NVLINK4, "rails": 8, "rail_nic": ("ConnectX-7", 400)},
     "H200": {"name": "NVIDIA H200", "vendor": "NVIDIA", "arch": "Hopper", "memory_mib": 143771,
              "tdp_w": 700, "per_node": 8, "server": "PowerEdge XE9680",
-             "cpu": ("Intel(R) Xeon(R) Platinum 8480+", 2, 56)},
+             "cpu": ("Intel(R) Xeon(R) Platinum 8480+", 2, 56),
+             "nvlink": _NVLINK4, "rails": 8, "rail_nic": ("ConnectX-7", 400)},
     "B200": {"name": "NVIDIA B200", "vendor": "NVIDIA", "arch": "Blackwell", "memory_mib": 183359,
              "tdp_w": 1000, "per_node": 8, "server": "HGX B200 (SYS-A21GE-NBRT)",
-             "cpu": ("Intel(R) Xeon(R) Platinum 8570", 2, 56)},
+             "cpu": ("Intel(R) Xeon(R) Platinum 8570", 2, 56),
+             "nvlink": _NVLINK5, "rails": 8, "rail_nic": ("ConnectX-7", 400)},
     "B300": {"name": "NVIDIA B300 SXM6", "vendor": "NVIDIA", "arch": "Blackwell Ultra", "memory_mib": 274658,
              "tdp_w": 1100, "per_node": 8, "server": "HGX B300",
-             "cpu": ("Intel(R) Xeon(R) 6776P", 2, 64)},
+             "cpu": ("Intel(R) Xeon(R) 6776P", 2, 64),
+             "nvlink": _NVLINK5, "rails": 8, "rail_nic": ("ConnectX-8 SuperNIC", 800)},
     "GB200": {"name": "NVIDIA GB200", "vendor": "NVIDIA", "arch": "Blackwell", "memory_mib": 189471,
-              "tdp_w": 1200, "per_node": 4, "server": "GB200 NVL72 compute tray", "cpu": ("NVIDIA Grace", 2, 72)},
+              "tdp_w": 1200, "per_node": 4, "server": "GB200 NVL72 compute tray", "cpu": ("NVIDIA Grace", 2, 72),
+              "nvlink": _NVLINK5, "rails": 4, "rail_nic": ("ConnectX-7", 400), "nvl_rack": True},
     "GB300": {"name": "NVIDIA GB300", "vendor": "NVIDIA", "arch": "Blackwell Ultra", "memory_mib": 274658,
-              "tdp_w": 1400, "per_node": 4, "server": "GB300 NVL72 compute tray", "cpu": ("NVIDIA Grace", 2, 72)},
+              "tdp_w": 1400, "per_node": 4, "server": "GB300 NVL72 compute tray", "cpu": ("NVIDIA Grace", 2, 72),
+              "nvlink": _NVLINK5, "rails": 4, "rail_nic": ("ConnectX-8 SuperNIC", 800), "nvl_rack": True},
+    "L40": {"name": "NVIDIA L40", "vendor": "NVIDIA", "arch": "Ada Lovelace", "memory_mib": 46068,
+            "tdp_w": 300, "per_node": 4, "server": "PowerEdge R760xa",
+            "cpu": ("Intel(R) Xeon(R) Gold 6548Y+", 2, 32),
+            "nvlink": None, "rails": 2, "rail_nic": ("ConnectX-7", 200)},
     "L40S": {"name": "NVIDIA L40S", "vendor": "NVIDIA", "arch": "Ada Lovelace", "memory_mib": 46068,
              "tdp_w": 350, "per_node": 8, "server": "PowerEdge R760xa",
-             "cpu": ("Intel(R) Xeon(R) Gold 6548Y+", 2, 32)},
+             "cpu": ("Intel(R) Xeon(R) Gold 6548Y+", 2, 32),
+             "nvlink": None, "rails": 2, "rail_nic": ("ConnectX-7", 200)},
     "RTX-PRO-6000": {"name": "NVIDIA RTX PRO 6000 Blackwell Server Edition", "vendor": "NVIDIA",
                      "arch": "Blackwell", "memory_mib": 97887, "tdp_w": 600, "per_node": 8,
-                     "server": "SYS-522GA-NRT", "cpu": ("Intel(R) Xeon(R) 6767P", 2, 64)},
+                     "server": "SYS-522GA-NRT", "cpu": ("Intel(R) Xeon(R) 6767P", 2, 64),
+                     "nvlink": None, "rails": 4, "rail_nic": ("ConnectX-8 SuperNIC", 400)},
     "MI300X": {"name": "AMD Instinct MI300X", "vendor": "AMD", "arch": "CDNA 3", "memory_mib": 196592,
                "tdp_w": 750, "per_node": 8, "server": "PowerEdge XE9680",
-               "cpu": ("AMD EPYC 9654 96-Core Processor", 2, 96)},
+               "cpu": ("AMD EPYC 9654 96-Core Processor", 2, 96),
+               "nvlink": None, "rails": 8, "rail_nic": ("AMD Pensando Pollara 400", 400)},
     "MI325X": {"name": "AMD Instinct MI325X", "vendor": "AMD", "arch": "CDNA 3", "memory_mib": 262144,
                "tdp_w": 1000, "per_node": 8, "server": "AS-8126GS-TNMR",
-               "cpu": ("AMD EPYC 9575F 64-Core Processor", 2, 64)},
+               "cpu": ("AMD EPYC 9575F 64-Core Processor", 2, 64),
+               "nvlink": None, "rails": 8, "rail_nic": ("AMD Pensando Pollara 400", 400)},
     "MI355X": {"name": "AMD Instinct MI355X", "vendor": "AMD", "arch": "CDNA 4", "memory_mib": 294912,
                "tdp_w": 1400, "per_node": 8, "server": "AS-4126GS-NMR-LCC",
-               "cpu": ("AMD EPYC 9575F 64-Core Processor", 2, 64)},
+               "cpu": ("AMD EPYC 9575F 64-Core Processor", 2, 64),
+               "nvlink": None, "rails": 8, "rail_nic": ("AMD Pensando Pollara 400", 400)},
 }
 GPU_MODELS = list(GPU_CATALOG)
 GPU_SERVER_MODELS = sorted({g["server"] for g in GPU_CATALOG.values()} | {"SYS-821GE-TNHR", "DGX H100", "DGX B200"})
@@ -160,6 +183,13 @@ def catalog() -> dict[str, Any]:
             },
         }
     }
+
+
+def node_nics(gpu_model: str, rails: int = 0, storage: int = 0) -> list[dict[str, Any]]:
+    """NICs of a node: one frontend, ``rails`` backend NICs of the kind its GPU model uses, ``storage`` NICs."""
+    model, speed = GPU_CATALOG[gpu_model]["rail_nic"]
+    return ([dict(FRONTEND)] + _nics("rdma", rails, "backend", model, speed)
+            + _nics("stor", storage, "storage", "BlueField-3 B3220", 200))
 
 
 def interfaces_for(spec: dict[str, Any]) -> list[str]:

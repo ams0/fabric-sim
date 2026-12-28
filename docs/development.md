@@ -11,11 +11,12 @@
 | `fabricsim/policy.py` | route maps: validation and evaluation |
 | `fabricsim/lag.py` | LACP / MCLAG model |
 | `fabricsim/qos.py` | RoCE lossless checks and the QoS template |
+| `fabricsim/nvlink.py` | NVLink domains: validation, traces and the matrix |
 | `fabricsim/netconf.py`, `gnmi_server.py`, `ssh_server.py`, `shells.py`, `terminal.py` | protocol servers and CLIs |
 | `fabricsim/runtime.py` | hot topology replacement and per-device listeners |
 | `fabricsim/app.py` | the control API (`/sim`) and UI hosting |
 | `fabricsim/browser.py` | runs the control API without a server, for the online demo |
-| `fabricsim/generator.py`, `catalog.py`, `examples.py` | pod generator, hardware catalog, example topologies |
+| `fabricsim/generator.py`, `backend.py`, `catalog.py`, `examples.py` | pod generator and its backend designs, hardware catalog, example topologies |
 | `ui/` | React + TypeScript + Vite UI |
 | `topologies/` | example topologies |
 | `docs/` | this documentation (`toc.yaml` orders it) |
@@ -92,8 +93,8 @@ pushes to GHCR from the default branch and release tags.
 
 ## Releasing
 
-Releases are driven by `RELEASES.md`:
-1. Add a `## vX.Y.Z - date` entry **at the top**, and bump the version in `pyproject.toml`,
+Releases are driven by `docs/changelog.md`:
+1. Rename its `## Unreleased` section, where changes collect, to `## vX.Y.Z - date`, and bump the version in `pyproject.toml`,
    `fabricsim/__init__.py` and `ui/package.json`.
 2. Merge to `main`.
 

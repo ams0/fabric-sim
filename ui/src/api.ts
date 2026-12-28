@@ -25,6 +25,7 @@ export const api = {
     call<{ valid: boolean; error?: string; devices?: number; links?: number }>('POST', '/sim/topology/validate', spec),
   apply: (spec: TopologySpec, preserve: boolean) =>
     call<{ generation: number }>('PUT', `/sim/topology/spec?preserve_state=${preserve}`, spec),
+  version: () => call<{ version: string; unreleased: boolean }>('GET', '/sim/version'),
   docsToc: () => call<DocsToc>('GET', '/sim/docs'),
   docsPage: (slug: string) => call<{ slug: string; title: string; markdown: string }>('GET', `/sim/docs/${encodeURIComponent(slug)}`),
   examples: () => call<ExampleSummary[]>('GET', '/sim/examples'),
